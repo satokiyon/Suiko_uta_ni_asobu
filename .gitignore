@@ -28,3 +28,14 @@ Desktop.ini
 *.swp
 *.swo
 *~
+
+# Secrets / Credentials / Environment files
+.env
+.env.*
+*.keystore
+*.jks
+*.pem
+*.key
+*.p12
+secrets.*
+*.secret

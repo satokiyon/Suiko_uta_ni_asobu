@@ -1,8 +1,11 @@
-Bundled Poem Fonts — Copyright & License Notices
-================================================
+Bundled Fonts — Copyright & License Notices
+===========================================
 
-All poem fonts listed below are licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+All bundled fonts listed below are licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
 The full text of the SIL Open Font License, Version 1.1 is included in `assets/fonts/OFL.txt` and reproduced below.
+
+Poem Fonts
+----------
 
 1. Shippori Mincho (`ShipporiMincho-Regular.ttf`)
    Copyright 2021 The Shippori Mincho Project Authors (https://github.com/fontdasu/ShipporiMincho)
@@ -28,6 +31,25 @@ The full text of the SIL Open Font License, Version 1.1 is included in `assets/f
    Copyright (c) 2023, Zhejiang JadeFoci Techonology Co. LTD (https://www.jadefoci.com/)
    Repository: https://github.com/TrionesType/zhuque
    License: SIL Open Font License, Version 1.1
+
+UI / Fallback Fonts (Noto)
+--------------------------
+
+7. Noto Sans CJK (`NotoSansCJK-Regular.otf`)
+   Copyright 2014-2021 Adobe / Google (https://github.com/notofonts/noto-cjk)
+   License: SIL Open Font License, Version 1.1
+
+8. Noto Sans Bold (`NotoSans-Bold.ttf`)
+   Copyright 2012 Google Inc. (https://github.com/notofonts/latin-greek-cyrillic)
+   License: SIL Open Font License, Version 1.1
+
+9. Noto Emoji (`NotoEmoji-Regular.ttf`)
+   Copyright 2013 Google Inc. (https://github.com/googlefonts/noto-emoji)
+   License: SIL Open Font License, Version 1.1
+
+10. Noto Sans Symbols 2 (`NotoSansSymbols2-Regular.ttf`)
+    Copyright 2012 Google Inc. (https://github.com/notofonts/symbols)
+    License: SIL Open Font License, Version 1.1
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007

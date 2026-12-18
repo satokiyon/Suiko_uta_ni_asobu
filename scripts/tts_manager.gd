@@ -497,7 +497,7 @@ func _start_gemini_single_shot(api_key: String) -> void:
 	_aivis_stage = 3
 	_seg_state = SegState.WAITING_HTTP
 	_http_request_token = _recital_token
-	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=%s" % api_key.uri_encode()
+	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
 	var body := JSON.stringify({
 		"contents": [{"parts": [{"text": prompt_text}]}],
 		"generationConfig": {
@@ -505,7 +505,10 @@ func _start_gemini_single_shot(api_key: String) -> void:
 			"speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}}}
 		}
 	})
-	var headers := PackedStringArray(["Content-Type: application/json"])
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"x-goog-api-key: %s" % api_key,
+	])
 	var err := _http_tts.request(url, headers, HTTPClient.METHOD_POST, body)
 	if err != OK:
 		_aivis_stage = 0
@@ -621,12 +624,15 @@ func request_realtime_poem(ptype: String = "haiku", season: String = "秋") -> v
 		"{\"title\":\"題名\",\"text\":\"本文（俳句・川柳は五七五を半角スペース区切り、和歌は五七五と七七を改行で分け各句は半角スペース区切り、漢詩は日本語書き下し文で各句を\\n改行）\",\"original\":\"漢詩の原文（漢詩以外は空文字）\",\"kaeriten\":\"漢詩の返り点付き原文（漢字の直後に[レ][一][二][三][上][下]を付与、例: 春眠不[レ]覚[レ]暁、漢詩以外は空文字）\",\"meaning\":\"わかりやすい現代語訳\",\"theme\":\"テーマ一語\"}"
 	) % [type_jp, season]
 
-	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=%s" % api_key.uri_encode()
+	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
 	var body := JSON.stringify({
 		"contents": [{"parts": [{"text": prompt}]}],
 		"generationConfig": {"temperature": 0.9}
 	})
-	var headers := PackedStringArray(["Content-Type: application/json"])
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"x-goog-api-key: %s" % api_key,
+	])
 	_http_llm.set_meta("req_type", ptype)
 	_http_llm.set_meta("req_season", season)
 	var err := _http_llm.request(url, headers, HTTPClient.METHOD_POST, body)
