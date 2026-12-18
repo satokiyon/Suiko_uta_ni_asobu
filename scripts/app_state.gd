@@ -1,0 +1,1052 @@
+extends Node
+## Global application state, poem database, filtering, favorites, and persistent settings.
+
+signal playlist_changed
+signal current_poem_changed(poem: Dictionary)
+signal favorites_changed
+signal settings_changed
+signal status_message(msg: String)
+
+const SAVE_KEY := "suiko_uta_save_v1"
+
+const ALL_MODES := ["classic", "creative", "favorites"]
+const ALL_TYPES := ["kanshi", "waka", "senryu", "haiku"]
+const FILTER_DROPDOWN_KEYS := ["season", "theme", "animal", "person", "era", "region", "author"]
+const ALL_FILTER_LABEL := "すべて"
+
+const TYPE_LABELS := {
+	"all": "すべて",
+	"kanshi": "漢詩",
+	"waka": "和歌",
+	"senryu": "川柳",
+	"haiku": "俳句",
+}
+
+const MODE_LABELS := {
+	"classic": "実在の名作",
+	"creative": "創作モード",
+	"favorites": "お気に入り",
+}
+
+const FILTER_LOGIC_LABELS := {
+	"and": "AND（すべて一致）",
+	"or": "OR（いずれか一致）",
+}
+
+const POEM_FONT_OPTIONS := [
+	{"id": "mincho_classic", "label": "明朝・典雅（しっぽり明朝調）"},
+	{"id": "kaisho_brush", "label": "毛筆・楷書（端正な筆文字調）"},
+	{"id": "gyosho_flow", "label": "毛筆・行書（流麗な筆運び調）"},
+	{"id": "sumi_bold", "label": "豪快・太筆（力強い墨跡・書道調）"},
+	{"id": "kana_delicate", "label": "繊細・細筆（優美な仮名・古筆調）"},
+	{"id": "sekihi_tall", "label": "古碑・縦長（掛け軸・石碑明朝調）"},
+]
+
+const DEFAULT_SETTINGS := {
+	"filter_logic": "and", # "and" or "or"
+	"mode": "classic",
+	"modes": ["classic"],
+	"type": "all",
+	"types": [], # empty = all
+	"season": "すべて",
+	"theme": "すべて",
+	"animal": "すべて",
+	"person": "すべて",
+	"era": "すべて",
+	"region": "すべて",
+	"author": "すべて",
+	"vertical_mode": false,
+	"kanshi_vertical_mode": true,
+	"kanshi_display_mode": "original_only", # "original_only", "side_by_side", "replace"
+	"poem_font": "mincho_classic",
+	"show_original_kanji": true,
+	"show_meaning": true,
+	"read_meaning_tts": false,
+	"kanshi_lang": "ja", # "ja" (日本語書き下し文), "zh" (中国語), or "zh_ja" (中国語 → 日本語書き下し文)
+	"auto_advance": true,
+	"poem_interval": 7.0,
+	"shuffle_mode": false,
+	"speech_rate": 0.85,
+	"tts_engine": "default", # "default", "aivis", "gemini"
+	"aivis_url": "http://127.0.0.1:10101",
+	"aivis_speaker": 888753760,
+	"gemini_api_key": "",
+	"bgm_index": 0,
+	"bgm_volume": 0.5,
+	"sfx_volume": 0.5,
+}
+
+var authors: Dictionary = {}
+var poems_classic: Array = []
+var poems_creative: Array = []
+var ai_realtime_poems: Array = []
+var poems_by_id: Dictionary = {}
+
+var settings: Dictionary = DEFAULT_SETTINGS.duplicate(true)
+var search_query: String = ""
+var favorites: Dictionary = {} # id -> true
+
+const MAX_SHUFFLE_HISTORY := 500
+
+var filtered_poems: Array = []
+var current_index: int = 0
+
+var _shuffle_order: Array[int] = []
+var _shuffle_pos: int = -1
+var _shuffle_cycle_count: int = 0
+var _shuffle_history: Array[int] = []
+var _shuffle_history_cycle_pos: Array[int] = []
+var _shuffle_history_pos: int = -1
+
+var _unsub_auto_save: Callable
+
+
+func _ready() -> void:
+	_load_databases()
+	_rebuild_playlist(false)
+	_hydrate_from_storage()
+	_start_auto_save()
+
+
+func _exit_tree() -> void:
+	if _unsub_auto_save.is_valid():
+		_unsub_auto_save.call()
+
+
+func _load_databases() -> void:
+	var a_data: Variant = _load_json("res://assets/data/authors.json")
+	if a_data is Dictionary:
+		authors = a_data
+
+	var c_data: Variant = _load_json("res://assets/data/poems_classic.json")
+	if c_data is Array:
+		poems_classic = c_data
+		for item in poems_classic:
+			if item is Dictionary and item.has("id"):
+				poems_by_id[str(item["id"])] = item
+
+	var cr_data: Variant = _load_json("res://assets/data/poems_creative.json")
+	if cr_data is Array:
+		poems_creative = cr_data
+		for item in poems_creative:
+			if item is Dictionary and item.has("id"):
+				poems_by_id[str(item["id"])] = item
+
+
+func _load_json(path: String) -> Variant:
+	if not FileAccess.file_exists(path):
+		push_warning("Missing data file: " + path)
+		return null
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return null
+	var text := f.get_as_text()
+	f.close()
+	return JSON.parse_string(text)
+
+
+func _hydrate_from_storage() -> void:
+	var res: Dictionary = await PillowfortStorage.get_value(SAVE_KEY, null)
+	if not is_inside_tree():
+		return
+	if not res.get("ok", false) or not (res.get("data") is Dictionary):
+		return
+	var raw: Dictionary = res["data"]
+	var saved_settings: Variant = raw.get("settings")
+	if saved_settings is Dictionary:
+		for key in DEFAULT_SETTINGS.keys():
+			if saved_settings.has(key):
+				settings[key] = saved_settings[key]
+	# Clamp numeric fields safely
+	settings["bgm_index"] = clampi(int(_finite_float(settings.get("bgm_index"), 0.0)), 0, 19)
+	settings["bgm_volume"] = clampf(_finite_float(settings.get("bgm_volume"), 0.5), 0.0, 1.0)
+	settings["sfx_volume"] = clampf(_finite_float(settings.get("sfx_volume"), 0.5), 0.0, 1.0)
+	settings["speech_rate"] = clampf(_finite_float(settings.get("speech_rate"), 0.85), 0.5, 1.5)
+	settings["poem_interval"] = clampf(_finite_float(settings.get("poem_interval"), 7.0), 2.0, 20.0)
+	settings["aivis_speaker"] = int(_finite_float(settings.get("aivis_speaker"), 888753760.0))
+	settings["kanshi_vertical_mode"] = bool(settings.get("kanshi_vertical_mode", true))
+	settings["shuffle_mode"] = bool(settings.get("shuffle_mode", false))
+	var k_mode := str(settings.get("kanshi_display_mode", "original_only"))
+	if k_mode != "original_only" and k_mode != "side_by_side" and k_mode != "replace":
+		settings["kanshi_display_mode"] = "original_only"
+	var k_lang := str(settings.get("kanshi_lang", "ja"))
+	if k_lang != "ja" and k_lang != "zh" and k_lang != "zh_ja":
+		settings["kanshi_lang"] = "ja"
+	var p_font := UITheme.normalize_poem_font_id(str(settings.get("poem_font", "mincho_classic")))
+	settings["poem_font"] = p_font
+	_normalize_filter_settings()
+
+	var saved_favs: Variant = raw.get("favorites")
+	if saved_favs is Array:
+		favorites.clear()
+		for fid in saved_favs:
+			var s_fid := str(fid)
+			if poems_by_id.has(s_fid):
+				favorites[s_fid] = true
+
+	_rebuild_playlist(true)
+	settings_changed.emit()
+	favorites_changed.emit()
+
+
+func is_valid_poem_font(font_id: String) -> bool:
+	for opt in POEM_FONT_OPTIONS:
+		if str(opt.get("id", "")) == font_id:
+			return true
+	return false
+
+
+func get_poem_font_id() -> String:
+	var f_id := UITheme.normalize_poem_font_id(str(settings.get("poem_font", "mincho_classic")))
+	return f_id if is_valid_poem_font(f_id) else "mincho_classic"
+
+
+func is_all_filter_value(val: String) -> bool:
+	var s := val.strip_edges()
+	return s.is_empty() or s == ALL_FILTER_LABEL or s.to_lower() == "all"
+
+
+func _prune_invalid_dropdown_filters() -> bool:
+	var changed := false
+	for k in FILTER_DROPDOWN_KEYS:
+		var raw_val := str(settings.get(k, ALL_FILTER_LABEL))
+		if is_all_filter_value(raw_val):
+			if raw_val != ALL_FILTER_LABEL:
+				settings[k] = ALL_FILTER_LABEL
+				changed = true
+	if poems_classic.is_empty() and poems_creative.is_empty() and ai_realtime_poems.is_empty():
+		return changed
+	var valid_opts := get_filter_options()
+	for k in FILTER_DROPDOWN_KEYS:
+		var cur_val := str(settings.get(k, ALL_FILTER_LABEL))
+		if is_all_filter_value(cur_val):
+			continue
+		var allowed: Array = valid_opts.get(k, [ALL_FILTER_LABEL])
+		if not allowed.has(cur_val):
+			settings[k] = ALL_FILTER_LABEL
+			changed = true
+	return changed
+
+
+func _normalize_filter_settings() -> void:
+	var logic := str(settings.get("filter_logic", "and"))
+	if logic != "or":
+		logic = "and"
+	settings["filter_logic"] = logic
+
+	var raw_modes: Variant = settings.get("modes")
+	var clean_modes: Array = []
+	if raw_modes is Array:
+		for m in raw_modes:
+			var ms := str(m)
+			if ALL_MODES.has(ms) and not clean_modes.has(ms):
+				clean_modes.append(ms)
+	if clean_modes.is_empty():
+		var fallback_mode := str(settings.get("mode", "classic"))
+		if not ALL_MODES.has(fallback_mode):
+			fallback_mode = "classic"
+		clean_modes = [fallback_mode]
+	clean_modes = _order_by_list(clean_modes, ALL_MODES)
+	if logic == "and" and clean_modes.size() > 1:
+		clean_modes = [clean_modes[0]]
+	settings["modes"] = clean_modes
+	settings["mode"] = str(clean_modes[0])
+
+	var raw_types: Variant = settings.get("types")
+	var clean_types: Array = []
+	if raw_types is Array:
+		for t in raw_types:
+			var ts := str(t).strip_edges()
+			if ALL_TYPES.has(ts) and not clean_types.has(ts):
+				clean_types.append(ts)
+	else:
+		var fallback_type := str(settings.get("type", "all")).strip_edges()
+		if ALL_TYPES.has(fallback_type):
+			clean_types = [fallback_type]
+	clean_types = _order_by_list(clean_types, ALL_TYPES)
+	if clean_types.size() == ALL_TYPES.size():
+		clean_types.clear()
+	if logic == "and" and clean_types.size() > 1:
+		clean_types = [clean_types[0]]
+	settings["types"] = clean_types
+	settings["type"] = "all" if clean_types.is_empty() else str(clean_types[0])
+
+	_prune_invalid_dropdown_filters()
+
+
+func _order_by_list(items: Array, order: Array) -> Array:
+	var out: Array = []
+	for key in order:
+		if items.has(key):
+			out.append(key)
+	return out
+
+
+func _finite_float(val: Variant, fallback: float) -> float:
+	if val is int or val is float:
+		var f := float(val)
+		if not is_nan(f) and not is_inf(f):
+			return f
+	return fallback
+
+
+func _build_save_payload() -> Dictionary:
+	# Persist non-sensitive preferences + favorites (keep API key in memory only)
+	var clean_settings: Dictionary = settings.duplicate(true)
+	clean_settings["gemini_api_key"] = ""
+	return {
+		"schemaVersion": 1,
+		"settings": clean_settings,
+		"favorites": favorites.keys(),
+	}
+
+
+func _start_auto_save() -> void:
+	_unsub_auto_save = PillowfortStorage.on_auto_save(func(_reason: String) -> Dictionary:
+		return {SAVE_KEY: _build_save_payload()}
+	, {"intervalMs": 15000})
+
+
+func save_now() -> void:
+	PillowfortStorage.set_value(SAVE_KEY, _build_save_payload())
+
+
+func get_current_poem() -> Dictionary:
+	if filtered_poems.is_empty():
+		return {}
+	current_index = clampi(current_index, 0, filtered_poems.size() - 1)
+	var item: Variant = filtered_poems[current_index]
+	return item if item is Dictionary else {}
+
+
+func get_filter_logic() -> String:
+	return "or" if str(settings.get("filter_logic", "and")) == "or" else "and"
+
+
+func is_or_logic() -> bool:
+	return get_filter_logic() == "or"
+
+
+func get_selected_modes() -> Array:
+	var raw: Variant = settings.get("modes")
+	if raw is Array and not raw.is_empty():
+		var out: Array = []
+		for m in raw:
+			var ms := str(m)
+			if ALL_MODES.has(ms) and not out.has(ms):
+				out.append(ms)
+		if not out.is_empty():
+			return _order_by_list(out, ALL_MODES)
+	var single := str(settings.get("mode", "classic"))
+	return [single] if ALL_MODES.has(single) else ["classic"]
+
+
+func get_selected_types() -> Array:
+	var raw: Variant = settings.get("types")
+	if raw is Array:
+		var out: Array = []
+		for t in raw:
+			var ts := str(t)
+			if ALL_TYPES.has(ts) and not out.has(ts):
+				out.append(ts)
+		return _order_by_list(out, ALL_TYPES)
+	var single := str(settings.get("type", "all"))
+	return [single] if ALL_TYPES.has(single) else []
+
+
+func has_mode(m_key: String) -> bool:
+	return get_selected_modes().has(m_key)
+
+
+func has_type(t_key: String) -> bool:
+	var types := get_selected_types()
+	if is_all_filter_value(t_key):
+		return types.is_empty()
+	return types.has(t_key)
+
+
+func set_filter_logic(logic: String) -> void:
+	var norm := "or" if logic == "or" else "and"
+	if get_filter_logic() == norm:
+		return
+	settings["filter_logic"] = norm
+	_normalize_filter_settings()
+	_rebuild_playlist(true)
+	settings_changed.emit()
+	save_now()
+
+
+func toggle_mode(m_key: String) -> void:
+	if not ALL_MODES.has(m_key):
+		return
+	var modes := get_selected_modes()
+	if is_or_logic():
+		if modes.has(m_key):
+			if modes.size() <= 1:
+				status_message.emit("モードは1つ以上選択してください")
+				return
+			modes.erase(m_key)
+		else:
+			modes.append(m_key)
+		modes = _order_by_list(modes, ALL_MODES)
+		settings["modes"] = modes
+		settings["mode"] = str(modes[0])
+	else:
+		if modes.size() == 1 and str(modes[0]) == m_key:
+			if not _prune_invalid_dropdown_filters():
+				return
+		else:
+			settings["modes"] = [m_key]
+			settings["mode"] = m_key
+	_normalize_filter_settings()
+	_rebuild_playlist(true)
+	settings_changed.emit()
+	save_now()
+
+
+func toggle_type(t_key: String) -> void:
+	if is_all_filter_value(t_key):
+		var was_already_all := get_selected_types().is_empty() and str(settings.get("type", "all")) == "all"
+		settings["types"] = []
+		settings["type"] = "all"
+		var pruned := _prune_invalid_dropdown_filters()
+		if was_already_all and not pruned:
+			return
+	elif ALL_TYPES.has(t_key):
+		var types := get_selected_types()
+		if is_or_logic():
+			if types.has(t_key):
+				types.erase(t_key)
+			else:
+				types.append(t_key)
+			if types.size() == ALL_TYPES.size():
+				types.clear()
+			types = _order_by_list(types, ALL_TYPES)
+			settings["types"] = types
+			settings["type"] = "all" if types.is_empty() else str(types[0])
+		else:
+			if types.size() == 1 and str(types[0]) == t_key:
+				if not _prune_invalid_dropdown_filters():
+					return
+			else:
+				settings["types"] = [t_key]
+				settings["type"] = t_key
+	else:
+		return
+	_prune_invalid_dropdown_filters()
+	_rebuild_playlist(true)
+	settings_changed.emit()
+	save_now()
+
+
+func set_filter(key: String, value: String) -> void:
+	if key == "mode":
+		if not ALL_MODES.has(value):
+			return
+		var mode_changed := (get_selected_modes() != [value])
+		settings["modes"] = [value]
+		settings["mode"] = value
+		var pruned := _prune_invalid_dropdown_filters()
+		if not mode_changed and not pruned:
+			return
+	elif key == "type":
+		var target: Array = [] if is_all_filter_value(value) else ([value] if ALL_TYPES.has(value) else [])
+		var target_single := "all" if target.is_empty() else value
+		var pruned := _prune_invalid_dropdown_filters()
+		if get_selected_types() == target and str(settings.get("type", "all")) == target_single and not pruned:
+			return
+		settings["types"] = target
+		settings["type"] = target_single
+	elif FILTER_DROPDOWN_KEYS.has(key):
+		var norm_val := ALL_FILTER_LABEL if is_all_filter_value(value) else value
+		if str(settings.get(key, ALL_FILTER_LABEL)) == norm_val:
+			return
+		settings[key] = norm_val
+	else:
+		if str(settings.get(key, "")) == value:
+			return
+		settings[key] = value
+	_rebuild_playlist(true)
+	settings_changed.emit()
+	save_now()
+
+
+func set_search_query(query: String) -> void:
+	var trimmed := query.strip_edges()
+	if search_query == trimmed:
+		return
+	search_query = trimmed
+	_rebuild_playlist(true)
+
+
+func reset_filters() -> void:
+	settings["types"] = []
+	settings["type"] = "all"
+	settings["season"] = "すべて"
+	settings["theme"] = "すべて"
+	settings["animal"] = "すべて"
+	settings["person"] = "すべて"
+	settings["era"] = "すべて"
+	settings["region"] = "すべて"
+	settings["author"] = "すべて"
+	search_query = ""
+	_rebuild_playlist(true)
+	settings_changed.emit()
+	save_now()
+
+
+func update_setting(key: String, value: Variant) -> void:
+	settings[key] = value
+	settings_changed.emit()
+	if key != "gemini_api_key":
+		save_now()
+
+
+func is_vertical_for_poem(poem: Dictionary) -> bool:
+	if str(poem.get("type", "")) == "kanshi":
+		return bool(settings.get("kanshi_vertical_mode", true))
+	return bool(settings.get("vertical_mode", false))
+
+
+func toggle_vertical_for_poem(poem: Dictionary) -> void:
+	if str(poem.get("type", "")) == "kanshi":
+		update_setting("kanshi_vertical_mode", not bool(settings.get("kanshi_vertical_mode", true)))
+	else:
+		update_setting("vertical_mode", not bool(settings.get("vertical_mode", false)))
+
+
+func cycle_kanshi_display_mode() -> void:
+	var order := ["original_only", "side_by_side", "replace"]
+	var cur := str(settings.get("kanshi_display_mode", "original_only"))
+	var idx := order.find(cur)
+	var nxt: String = order[(idx + 1) % order.size()]
+	update_setting("kanshi_display_mode", nxt)
+
+
+func _build_mode_pool(selected_modes: Array) -> Array:
+	var pool: Array = []
+	var seen_ids: Dictionary = {}
+	var add_item := func(item: Variant) -> void:
+		if not (item is Dictionary):
+			return
+		var pid := str(item.get("id", ""))
+		if not pid.is_empty():
+			if seen_ids.has(pid):
+				return
+			seen_ids[pid] = true
+		elif pool.has(item):
+			return
+		pool.append(item)
+
+	if selected_modes.has("classic"):
+		for item in poems_classic:
+			add_item.call(item)
+	if selected_modes.has("creative"):
+		for item in ai_realtime_poems:
+			add_item.call(item)
+		for item in poems_creative:
+			add_item.call(item)
+	if selected_modes.has("favorites"):
+		for fid in favorites.keys():
+			if poems_by_id.has(fid):
+				add_item.call(poems_by_id[fid])
+		for ap in ai_realtime_poems:
+			if ap is Dictionary and favorites.has(str(ap.get("id", ""))):
+				add_item.call(ap)
+	return pool
+
+
+func _poem_matches_query(item: Dictionary, q: String) -> bool:
+	var hay := (
+		str(item.get("title", "")) + " " +
+		str(item.get("text", "")) + " " +
+		str(item.get("original", "")) + " " +
+		str(item.get("meaning", "")) + " " +
+		str(item.get("author", "")) + " " +
+		str(item.get("theme", ""))
+	).to_lower()
+	return hay.find(q) != -1
+
+
+func _rebuild_playlist(emit_signals: bool = true) -> void:
+	_prune_invalid_dropdown_filters()
+	var selected_modes := get_selected_modes()
+	var pool := _build_mode_pool(selected_modes)
+
+	var selected_types := get_selected_types()
+	var f_season: String = str(settings.get("season", ALL_FILTER_LABEL))
+	var f_theme: String = str(settings.get("theme", ALL_FILTER_LABEL))
+	var f_animal: String = str(settings.get("animal", ALL_FILTER_LABEL))
+	var f_person: String = str(settings.get("person", ALL_FILTER_LABEL))
+	var f_era: String = str(settings.get("era", ALL_FILTER_LABEL))
+	var f_region: String = str(settings.get("region", ALL_FILTER_LABEL))
+	var f_author: String = str(settings.get("author", ALL_FILTER_LABEL))
+	var q: String = search_query.to_lower()
+
+	var use_type := not selected_types.is_empty()
+	var use_season := not is_all_filter_value(f_season)
+	var use_theme := not is_all_filter_value(f_theme)
+	var use_animal := not is_all_filter_value(f_animal)
+	var use_person := not is_all_filter_value(f_person)
+	var use_era := not is_all_filter_value(f_era)
+	var use_region := not is_all_filter_value(f_region)
+	var use_author := not is_all_filter_value(f_author)
+	var use_query := not q.is_empty()
+
+	var has_any_condition := (
+		use_type or use_season or use_theme or use_animal or
+		use_person or use_era or use_region or use_author or use_query
+	)
+
+	var result: Array = []
+	if not has_any_condition:
+		result = pool
+	elif not is_or_logic():
+		# AND: all active conditions must match
+		for item in pool:
+			if not (item is Dictionary):
+				continue
+			if use_type and not selected_types.has(str(item.get("type", ""))):
+				continue
+			if use_season and str(item.get("season", "")) != f_season:
+				continue
+			if use_theme and str(item.get("theme", "")) != f_theme:
+				continue
+			if use_animal and str(item.get("animal", "")) != f_animal:
+				continue
+			if use_person and str(item.get("person", "")) != f_person:
+				continue
+			if use_era and str(item.get("era", "")) != f_era:
+				continue
+			if use_region and str(item.get("region", "")) != f_region:
+				continue
+			if use_author and str(item.get("author", "")) != f_author:
+				continue
+			if use_query and not _poem_matches_query(item, q):
+				continue
+			result.append(item)
+	else:
+		# OR: any active condition matches
+		for item in pool:
+			if not (item is Dictionary):
+				continue
+			var matched := false
+			if use_type and selected_types.has(str(item.get("type", ""))):
+				matched = true
+			if not matched and use_season and str(item.get("season", "")) == f_season:
+				matched = true
+			if not matched and use_theme and str(item.get("theme", "")) == f_theme:
+				matched = true
+			if not matched and use_animal and str(item.get("animal", "")) == f_animal:
+				matched = true
+			if not matched and use_person and str(item.get("person", "")) == f_person:
+				matched = true
+			if not matched and use_era and str(item.get("era", "")) == f_era:
+				matched = true
+			if not matched and use_region and str(item.get("region", "")) == f_region:
+				matched = true
+			if not matched and use_author and str(item.get("author", "")) == f_author:
+				matched = true
+			if not matched and use_query and _poem_matches_query(item, q):
+				matched = true
+			if matched:
+				result.append(item)
+
+	filtered_poems = result
+	if filtered_poems.is_empty():
+		current_index = 0
+		_clear_shuffle_state()
+	elif is_shuffle_enabled():
+		_init_shuffle_session(-1, -1)
+	else:
+		current_index = 0
+		_clear_shuffle_state()
+	if emit_signals:
+		playlist_changed.emit()
+		current_poem_changed.emit(get_current_poem())
+
+
+func is_shuffle_enabled() -> bool:
+	return bool(settings.get("shuffle_mode", false))
+
+
+func _clear_shuffle_state() -> void:
+	_shuffle_order.clear()
+	_shuffle_pos = -1
+	_shuffle_cycle_count = 0
+	_shuffle_history.clear()
+	_shuffle_history_cycle_pos.clear()
+	_shuffle_history_pos = -1
+
+
+func _build_shuffled_deck(count: int, pin_first_idx: int = -1, avoid_first_idx: int = -1) -> Array[int]:
+	var deck: Array[int] = []
+	deck.resize(count)
+	for i in range(count):
+		deck[i] = i
+	if count > 1:
+		deck.shuffle()
+		if pin_first_idx >= 0 and pin_first_idx < count:
+			var found := deck.find(pin_first_idx)
+			if found > 0:
+				var tmp: int = deck[0]
+				deck[0] = deck[found]
+				deck[found] = tmp
+		elif avoid_first_idx >= 0 and avoid_first_idx < count and deck[0] == avoid_first_idx:
+			var swap_idx := randi_range(1, count - 1)
+			var tmp: int = deck[0]
+			deck[0] = deck[swap_idx]
+			deck[swap_idx] = tmp
+	return deck
+
+
+func _push_shuffle_history(poem_idx: int, cycle_pos: int) -> void:
+	_shuffle_history.append(poem_idx)
+	_shuffle_history_cycle_pos.append(cycle_pos)
+	while _shuffle_history.size() > MAX_SHUFFLE_HISTORY:
+		_shuffle_history.pop_front()
+		_shuffle_history_cycle_pos.pop_front()
+	_shuffle_history_pos = _shuffle_history.size() - 1
+
+
+func _init_shuffle_session(pin_first_idx: int = -1, avoid_first_idx: int = -1) -> void:
+	_clear_shuffle_state()
+	var count := filtered_poems.size()
+	if count == 0:
+		current_index = 0
+		return
+	_shuffle_order = _build_shuffled_deck(count, pin_first_idx, avoid_first_idx)
+	_shuffle_pos = 0
+	_shuffle_cycle_count = 0
+	current_index = _shuffle_order[0]
+	_push_shuffle_history(current_index, 0)
+
+
+func _ensure_shuffle_deck() -> void:
+	var count := filtered_poems.size()
+	if count == 0:
+		_clear_shuffle_state()
+		current_index = 0
+		return
+	if _shuffle_order.size() != count or _shuffle_pos < 0 or _shuffle_pos >= count:
+		var pinned := clampi(current_index, 0, count - 1)
+		_init_shuffle_session(pinned, -1)
+
+
+func get_display_position() -> int:
+	if filtered_poems.is_empty():
+		return 0
+	if is_shuffle_enabled():
+		_ensure_shuffle_deck()
+		if _shuffle_history_pos >= 0 and _shuffle_history_pos < _shuffle_history_cycle_pos.size():
+			return clampi(_shuffle_history_cycle_pos[_shuffle_history_pos] + 1, 1, filtered_poems.size())
+		return clampi(_shuffle_pos + 1, 1, filtered_poems.size())
+	return clampi(current_index + 1, 1, filtered_poems.size())
+
+
+func get_shuffle_remaining_count() -> int:
+	if filtered_poems.is_empty() or not is_shuffle_enabled():
+		return 0
+	_ensure_shuffle_deck()
+	return maxi(0, _shuffle_order.size() - (_shuffle_pos + 1))
+
+
+func get_shuffle_cycle_count() -> int:
+	return _shuffle_cycle_count
+
+
+func toggle_shuffle_mode() -> bool:
+	var next_on := not is_shuffle_enabled()
+	settings["shuffle_mode"] = next_on
+	if next_on:
+		if not filtered_poems.is_empty():
+			current_index = clampi(current_index, 0, filtered_poems.size() - 1)
+			_init_shuffle_session(current_index, -1)
+		else:
+			_clear_shuffle_state()
+		status_message.emit("シャッフル朗読: ON（重複なしで一周ランダム朗読します）")
+		playlist_changed.emit()
+	else:
+		_clear_shuffle_state()
+		status_message.emit("シャッフル朗読: OFF（通常順に戻しました）")
+		playlist_changed.emit()
+	settings_changed.emit()
+	save_now()
+	return next_on
+
+
+func shuffle_and_start() -> Dictionary:
+	if filtered_poems.is_empty():
+		return {}
+	var prev_idx := clampi(current_index, 0, filtered_poems.size() - 1)
+	settings["shuffle_mode"] = true
+	_init_shuffle_session(-1, prev_idx if filtered_poems.size() > 1 else -1)
+	var poem := get_current_poem()
+	playlist_changed.emit()
+	current_poem_changed.emit(poem)
+	settings_changed.emit()
+	status_message.emit("絞り込んだ %d 首を重複なしでシャッフル朗読します" % filtered_poems.size())
+	save_now()
+	return poem
+
+
+func get_selected_modes_label() -> String:
+	var labels: Array = []
+	for m in get_selected_modes():
+		labels.append(str(MODE_LABELS.get(str(m), str(m))))
+	return "＋".join(labels)
+
+
+func get_selected_types_label() -> String:
+	var types := get_selected_types()
+	if types.is_empty():
+		return "すべて"
+	var labels: Array = []
+	for t in types:
+		labels.append(str(TYPE_LABELS.get(str(t), str(t))))
+	return "・".join(labels)
+
+
+func get_active_condition_parts() -> Array:
+	var parts: Array = []
+	var types := get_selected_types()
+	if not types.is_empty():
+		parts.append("種類:" + get_selected_types_label())
+	var pairs := [
+		["season", "季節"], ["theme", "テーマ"], ["animal", "動物"], ["person", "人物"],
+		["era", "時代"], ["region", "地域"], ["author", "作者"],
+	]
+	for p in pairs:
+		var val := str(settings.get(str(p[0]), ALL_FILTER_LABEL))
+		if not is_all_filter_value(val):
+			parts.append("%s:%s" % [str(p[1]), val])
+	if not search_query.is_empty():
+		parts.append("検索:「%s」" % search_query)
+	return parts
+
+
+func get_filter_summary_text() -> String:
+	var logic_tag := "【OR・いずれか一致】" if is_or_logic() else "【AND・すべて一致】"
+	var modes_txt := get_selected_modes_label()
+	var parts := get_active_condition_parts()
+	if parts.is_empty():
+		return "%s 対象: %s ｜ 絞り込みなし（全件表示）" % [logic_tag, modes_txt]
+	var joiner := " または " if is_or_logic() else " かつ "
+	return "%s 対象: %s ｜ %s" % [logic_tag, modes_txt, joiner.join(parts)]
+
+
+func get_mode_badge_text() -> String:
+	var m_lbl := get_selected_modes_label()
+	var t_lbl := get_selected_types_label()
+	var active_count := get_active_condition_parts().size()
+	if is_or_logic():
+		return "【%s・%s｜OR】" % [m_lbl, t_lbl]
+	elif active_count >= 2:
+		return "【%s・%s｜AND】" % [m_lbl, t_lbl]
+	return "【%s・%s】" % [m_lbl, t_lbl]
+
+
+func next_poem() -> Dictionary:
+	if filtered_poems.is_empty():
+		return {}
+	if is_shuffle_enabled():
+		_ensure_shuffle_deck()
+		if _shuffle_history_pos >= 0 and _shuffle_history_pos < _shuffle_history.size() - 1:
+			_shuffle_history_pos += 1
+			current_index = clampi(_shuffle_history[_shuffle_history_pos], 0, filtered_poems.size() - 1)
+		elif _shuffle_pos + 1 < _shuffle_order.size():
+			_shuffle_pos += 1
+			current_index = _shuffle_order[_shuffle_pos]
+			_push_shuffle_history(current_index, _shuffle_pos)
+		else:
+			# One full cycle completed without repeats; reshuffle for the next cycle
+			var last_idx := current_index
+			_shuffle_order = _build_shuffled_deck(filtered_poems.size(), -1, last_idx)
+			_shuffle_pos = 0
+			_shuffle_cycle_count += 1
+			current_index = _shuffle_order[0]
+			_push_shuffle_history(current_index, 0)
+			playlist_changed.emit()
+	else:
+		current_index = (current_index + 1) % filtered_poems.size()
+	var poem := get_current_poem()
+	current_poem_changed.emit(poem)
+	return poem
+
+
+func prev_poem() -> Dictionary:
+	if filtered_poems.is_empty():
+		return {}
+	if is_shuffle_enabled():
+		_ensure_shuffle_deck()
+		if _shuffle_history_pos > 0:
+			_shuffle_history_pos -= 1
+			current_index = clampi(_shuffle_history[_shuffle_history_pos], 0, filtered_poems.size() - 1)
+			var hist_poem := get_current_poem()
+			current_poem_changed.emit(hist_poem)
+			return hist_poem
+		status_message.emit("シャッフル履歴の先頭です")
+		return get_current_poem()
+	current_index = (current_index - 1 + filtered_poems.size()) % filtered_poems.size()
+	var poem := get_current_poem()
+	current_poem_changed.emit(poem)
+	return poem
+
+
+func select_index(idx: int) -> Dictionary:
+	if filtered_poems.is_empty():
+		return {}
+	var target := clampi(idx, 0, filtered_poems.size() - 1)
+	if is_shuffle_enabled():
+		_ensure_shuffle_deck()
+		if target != current_index:
+			if _shuffle_history_pos >= 0 and _shuffle_history_pos < _shuffle_history.size() - 1:
+				_shuffle_history.resize(_shuffle_history_pos + 1)
+				_shuffle_history_cycle_pos.resize(_shuffle_history_pos + 1)
+			# If target is still unplayed in the current cycle, advance it into the played prefix
+			var found_pos := -1
+			for k in range(_shuffle_pos + 1, _shuffle_order.size()):
+				if _shuffle_order[k] == target:
+					found_pos = k
+					break
+			if found_pos != -1:
+				var next_slot := _shuffle_pos + 1
+				var tmp: int = _shuffle_order[next_slot]
+				_shuffle_order[next_slot] = _shuffle_order[found_pos]
+				_shuffle_order[found_pos] = tmp
+				_shuffle_pos = next_slot
+			current_index = target
+			_push_shuffle_history(current_index, _shuffle_pos)
+	else:
+		current_index = target
+	var poem := get_current_poem()
+	current_poem_changed.emit(poem)
+	return poem
+
+
+func select_random_poem() -> Dictionary:
+	if filtered_poems.is_empty():
+		return {}
+	if is_shuffle_enabled():
+		return next_poem()
+	if filtered_poems.size() > 1:
+		var nxt := randi() % filtered_poems.size()
+		if nxt == current_index:
+			nxt = (nxt + 1) % filtered_poems.size()
+		current_index = nxt
+	var poem := get_current_poem()
+	current_poem_changed.emit(poem)
+	return poem
+
+
+func is_favorite(poem_id: String) -> bool:
+	return favorites.has(poem_id)
+
+
+func toggle_favorite(poem_id: String) -> bool:
+	if poem_id.is_empty():
+		return false
+	var added := false
+	if favorites.has(poem_id):
+		favorites.erase(poem_id)
+		status_message.emit("お気に入りから解除しました")
+	else:
+		favorites[poem_id] = true
+		added = true
+		status_message.emit("★ お気に入りに登録しました")
+	favorites_changed.emit()
+	if has_mode("favorites"):
+		_rebuild_playlist(true)
+	save_now()
+	return added
+
+
+func add_realtime_poem(poem: Dictionary) -> void:
+	ai_realtime_poems.push_front(poem)
+	if poem.has("id"):
+		poems_by_id[str(poem["id"])] = poem
+	settings["modes"] = ["creative"]
+	settings["mode"] = "creative"
+	settings["types"] = []
+	settings["type"] = "all"
+	_normalize_filter_settings()
+	_rebuild_playlist(false)
+	if not filtered_poems.is_empty():
+		var new_idx := filtered_poems.find(poem)
+		if new_idx < 0:
+			new_idx = 0
+		if is_shuffle_enabled():
+			_init_shuffle_session(new_idx, -1)
+		else:
+			current_index = new_idx
+	else:
+		current_index = 0
+	playlist_changed.emit()
+	current_poem_changed.emit(get_current_poem())
+	settings_changed.emit()
+
+
+func get_author_info(author_name: String) -> Dictionary:
+	if authors.has(author_name):
+		var info: Variant = authors[author_name]
+		if info is Dictionary:
+			return info
+	return {
+		"era": "古典",
+		"region": "各地",
+		"bio": "古来より語り継がれてきた詩歌の作者。言葉の響きと四季の情趣を今に伝えている。",
+	}
+
+
+func get_filter_options() -> Dictionary:
+	var selected_modes := get_selected_modes()
+	var pool: Array = []
+	if selected_modes.has("favorites"):
+		pool = poems_classic + ai_realtime_poems + poems_creative
+	else:
+		if selected_modes.has("classic"):
+			pool.append_array(poems_classic)
+		if selected_modes.has("creative"):
+			pool.append_array(ai_realtime_poems)
+			pool.append_array(poems_creative)
+	var seasons := {"すべて": true}
+	var themes := {"すべて": true}
+	var animals := {"すべて": true}
+	var persons := {"すべて": true}
+	var eras := {"すべて": true}
+	var regions := {"すべて": true}
+	var author_set := {"すべて": true}
+	for item in pool:
+		if not (item is Dictionary):
+			continue
+		seasons[str(item.get("season", "無季"))] = true
+		themes[str(item.get("theme", "自然"))] = true
+		animals[str(item.get("animal", "なし"))] = true
+		persons[str(item.get("person", "なし"))] = true
+		eras[str(item.get("era", "古典"))] = true
+		regions[str(item.get("region", "各地"))] = true
+		author_set[str(item.get("author", ""))] = true
+
+	return {
+		"season": _ordered_keys(seasons, ["すべて", "春", "夏", "秋", "冬", "無季"]),
+		"theme": _ordered_keys(themes, ["すべて"]),
+		"animal": _ordered_keys(animals, ["すべて", "なし"]),
+		"person": _ordered_keys(persons, ["すべて", "なし"]),
+		"era": _ordered_keys(eras, ["すべて"]),
+		"region": _ordered_keys(regions, ["すべて"]),
+		"author": _ordered_keys(author_set, ["すべて"]),
+	}
+
+
+func _ordered_keys(d: Dictionary, priority: Array) -> Array:
+	var out: Array = []
+	for p in priority:
+		if d.has(p) and not out.has(p):
+			out.append(p)
+	var rest: Array = []
+	for k in d.keys():
+		if not out.has(k) and not str(k).is_empty():
+			rest.append(str(k))
+	rest.sort()
+	out.append_array(rest)
+	return out
