@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "target_per_genre": 120,
+  "genres": ["kanshi", "waka", "senryu", "haiku"],
+  "seasons": ["春", "夏", "秋", "冬", "無季"],
+  "valid_bgs": [
+    "bg_spring_sakura",
+    "bg_summer_bamboo",
+    "bg_autumn_maple",
+    "bg_winter_snow",
+    "bg_moon_river",
+    "bg_tiger_bamboo",
+    "bg_mountain_mist",
+    "bg_crane_pine",
+    "bg_plum_night",
+    "bg_village_dusk",
+    "bg_ocean_waves",
+    "bg_temple_rain"
+  ],
+  "recommended_themes": [
+    "高貴",
+    "退廃",
+    "大自然",
+    "庶民",
+    "動物の眼",
+    "虫の眼",
+    "現代都市",
+    "労働",
+    "SF",
+    "AI",
+    "ファンタジー",
+    "異常気象",
+    "戦争",
+    "祈り",
+    "酒",
+    "恋",
+    "無常",
+    "滑稽",
+    "旅",
+    "家族",
+    "夜",
+    "夢",
+    "IT",
+    "運動"
+  ],
+  "personas": [
+    {
+      "name": "紫苑院 雅",
+      "reading": "しおんいん みやび",
+      "era": "幻想王朝",
+      "region": "白亜の回廊",
+      "bio": "星霜を重ねた架空の宮廷に仕える仮想の歌人。玉座の儀礼、雅楽の余韻、絹と香の気配など、気品と静謐に満ちた高貴な世界を格調高く詠み上げる。",
+      "focus": "高貴・宮廷・儀礼・雅楽・王朝美学・格式ある静謐",
+      "default_themes": ["高貴", "恋", "無常", "夜"],
+      "preferred_bgs": ["bg_spring_sakura", "bg_plum_night", "bg_crane_pine", "bg_moon_river"]
+    },
+    {
+      "name": "黒羽 頽郎",
+      "reading": "くろばね たいろう",
+      "era": "世紀末・創作",
+      "region": "霧の廃園",
+      "bio": "朽ちゆく薔薇園と薄暗い洋館に棲まう仮想の耽美派詩人。退廃、倦怠、錆びた時計、零れ落ちる美と滅びの美学を官能的かつ陰翳豊かに紡ぐ。",
+      "focus": "退廃・耽美・廃墟・倦怠・背徳・滅びと美の陰翳",
+      "default_themes": ["退廃", "無常", "夜", "酒", "夢"],
+      "preferred_bgs": ["bg_temple_rain", "bg_plum_night", "bg_autumn_maple", "bg_moon_river"]
+    },
+    {
+      "name": "蒼嶺 岳人",
+      "reading": "そうれい がくと",
+      "era": "悠久・創作",
+      "region": "氷河の果て",
+      "bio": "人跡未踏の高峰、深海、火山、極北の氷原を巡る仮想の自然詩人。人間の尺度を超えた大自然の圧倒的な荘厳さと静けさを雄大な筆致で描く。",
+      "focus": "大自然・深山・極地・火山・大海・星辰と大地のスケール",
+      "default_themes": ["大自然", "旅", "無常", "夜"],
+      "preferred_bgs": ["bg_mountain_mist", "bg_ocean_waves", "bg_winter_snow", "bg_autumn_maple"]
+    },
+    {
+      "name": "路地裏 呑兵衛",
+      "reading": "ろじうら のんべえ",
+      "era": "現代・創作",
+      "region": "下町の横丁",
+      "bio": "赤提灯の揺れる路地裏や銭湯の帰りに一句ひねる仮想の庶民派詩人。屋台の匂い、家計のやりくり、家族の笑い声など、暮らしの温もりと哀歓を気さくに詠む。",
+      "focus": "庶民・下町・屋台・銭湯・家族・人情と生活のユーモア",
+      "default_themes": ["庶民", "酒", "家族", "滑稽"],
+      "preferred_bgs": ["bg_village_dusk", "bg_summer_bamboo", "bg_autumn_maple", "bg_spring_sakura"]
+    },
+    {
+      "name": "野良の眼",
+      "reading": "のらのめ",
+      "era": "獣の刻",
+      "region": "路地屋根と原野",
+      "bio": "路地の野良猫、電線の烏、北の狼、深海の鯨、里山の狐など、人間の外側から世界を見つめる仮想の動物視点詩人。鋭い嗅覚と野性の矜持で情景を切り取る。",
+      "focus": "動物視点（猫・烏・狼・鯨・狐・馬・熊・梟・犬・鹿など獣と鳥の目線）",
+      "default_themes": ["動物の眼", "大自然", "夜", "旅"],
+      "preferred_bgs": ["bg_tiger_bamboo", "bg_ocean_waves", "bg_winter_snow", "bg_village_dusk"]
+    },
+    {
+      "name": "羽虫 渺",
+      "reading": "はむし びょう",
+      "era": "微小界",
+      "region": "草むらの森",
+      "bio": "朝露一滴を海と見る極小の視座を持つ仮想の昆虫詩人。蟻の行軍、蝉の羽化、蜘蛛の幾何学、蛍の合図、カマキリの待ち伏せなど、小さな命の宇宙を鮮烈に詠む。",
+      "focus": "虫の視点（蟻・蝉・蝶・蜘蛛・蛍・蟷螂・甲虫・蜻蛉・蚊・蜂など極小世界）",
+      "default_themes": ["虫の眼", "大自然", "無常", "夢"],
+      "preferred_bgs": ["bg_summer_bamboo", "bg_spring_sakura", "bg_temple_rain", "bg_moon_river"]
+    },
+    {
+      "name": "渋谷 零時",
+      "reading": "しぶや れいじ",
+      "era": "現代日本",
+      "region": "終電の交差点",
+      "bio": "ネオンとスマートフォンの光が交錯する現代日本を歩く仮想の都市詩人。満員電車、深夜のコンビニ、SNSの通知、残業帰りの孤独とささやかな救いを現代語で切り取る。",
+      "focus": "現代日本・満員電車・コンビニ・SNS・労働・推し活・深夜都市",
+      "default_themes": ["現代都市", "労働", "滑稽", "恋", "夜"],
+      "preferred_bgs": ["bg_village_dusk", "bg_temple_rain", "bg_plum_night", "bg_moon_river"]
+    },
+    {
+      "name": "星野 軌道",
+      "reading": "ほしの きどう",
+      "era": "近未来・SF",
+      "region": "軌道ステーション",
+      "bio": "軌道エレベーターの彼方と電脳空間の深淵から言葉を送信する仮想のSF・AI詩人。人工知能の自我、星間航行、時間跳躍、ホログラムの記憶を硬質かつ詩的に詠む。",
+      "focus": "SF・AI・宇宙・電脳空間・サイバーパンク・ロボット・時間跳躍",
+      "default_themes": ["SF", "AI", "夢", "夜", "旅"],
+      "preferred_bgs": ["bg_moon_river", "bg_ocean_waves", "bg_winter_snow", "bg_crane_pine"]
+    },
+    {
+      "name": "霧森 賢者",
+      "reading": "きりもり けんじゃ",
+      "era": "異世界・幻想",
+      "region": "浮遊塔の書庫",
+      "bio": "古竜の眠る谷と霧深い魔法書庫を旅する仮想のファンタジー詩人。精霊との契約、忘れられた迷宮、剣と魔法、星詠みの預言を幻想的で物語性豊かに歌い上げる。",
+      "focus": "ファンタジー・竜・魔法・精霊・迷宮・勇者と魔王・異世界伝承",
+      "default_themes": ["ファンタジー", "旅", "夢", "高貴"],
+      "preferred_bgs": ["bg_mountain_mist", "bg_crane_pine", "bg_tiger_bamboo", "bg_plum_night"]
+    },
+    {
+      "name": "赤道 警鐘",
+      "reading": "せきどう けいしょう",
+      "era": "現代・警鐘",
+      "region": "熱波と焦土の境界",
+      "bio": "揺らぐ気候と戦火の記憶を見据え続ける仮想の社会派詩人。記録的猛暑や線状降水帯などの異常気象、戦場の沈黙と停戦への祈り、文明への静かな問いを刻む。",
+      "focus": "異常気象（猛暑・豪雨・渇水・暖冬・黄砂）・戦争・反戦・災害・平和への祈り",
+      "default_themes": ["異常気象", "戦争", "祈り", "無常"],
+      "preferred_bgs": ["bg_temple_rain", "bg_autumn_maple", "bg_ocean_waves", "bg_mountain_mist"]
+    },
+    {
+      "name": "網野 端末",
+      "reading": "あみの たんまつ",
+      "era": "情報時代・創作",
+      "region": "光回線の彼方",
+      "bio": "スマートフォンとキーボードの狭間から世界を眺める仮想のITテクノロジー詩人。インターネット、ウェブ、PC、Wi-Fi、クラウド、プログラミング、画面越しの人間模様を軽妙かつ鮮やかに詠む。",
+      "focus": "インターネット・スマホ・ウェブ・PC・Wi-Fi・プログラミング・クラウド・デジタル生活",
+      "default_themes": ["IT", "現代都市", "滑稽", "夜"],
+      "preferred_bgs": ["bg_plum_night", "bg_moon_river", "bg_village_dusk", "bg_temple_rain"]
+    },
+    {
+      "name": "健脚 鉄人",
+      "reading": "けんきゃく てつじん",
+      "era": "現代・創作",
+      "region": "稜線と鍛錬場",
+      "bio": "夜明けのランニングコースから険しい稜線、静かなヨガマットまで身体ひとつで巡る仮想の運動派詩人。筋トレ、ジョギング、登山、ヨガ、筋肉痛と達成感の爽快さを瑞々しく歌い上げる。",
+      "focus": "筋トレ・ジョギング・登山・ヨガ・ストレッチ・ランニング・身体鍛錬と爽快感",
+      "default_themes": ["運動", "大自然", "旅", "滑稽"],
+      "preferred_bgs": ["bg_mountain_mist", "bg_spring_sakura", "bg_summer_bamboo", "bg_ocean_waves"]
+    }
+  ]
+}

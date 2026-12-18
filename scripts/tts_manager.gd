@@ -611,6 +611,118 @@ func _parse_wav_bytes(bytes: PackedByteArray) -> AudioStreamWAV:
 # -------------------------------------------------------------------------
 # Real-time AI Poem Creation (Gemini API with graceful built-in fallback)
 # -------------------------------------------------------------------------
+const REALTIME_STYLE_PRESETS := [
+	{
+		"author": "紫苑院 雅",
+		"era": "幻想王朝",
+		"region": "白亜の回廊",
+		"bg": "bg_spring_sakura",
+		"person": "貴族",
+		"animal": "なし",
+		"style": "高貴で静謐な宮廷・雅楽・王朝の美学（格調高い文語調）",
+	},
+	{
+		"author": "黒羽 頽郎",
+		"era": "世紀末・創作",
+		"region": "霧の廃園",
+		"bg": "bg_temple_rain",
+		"person": "耽美主義者",
+		"animal": "なし",
+		"style": "退廃的で耽美な廃墟・倦怠・滅びの美（陰翳のある表現）",
+	},
+	{
+		"author": "蒼嶺 岳人",
+		"era": "悠久・創作",
+		"region": "氷河の果て",
+		"bg": "bg_mountain_mist",
+		"person": "旅人",
+		"animal": "なし",
+		"style": "人間の尺度を超えた大自然・極地・深海・火山の圧倒的スケール",
+	},
+	{
+		"author": "路地裏 呑兵衛",
+		"era": "現代・創作",
+		"region": "下町の横丁",
+		"bg": "bg_village_dusk",
+		"person": "庶民",
+		"animal": "なし",
+		"style": "下町の屋台・銭湯・家族の笑いなど庶民的な人情とユーモア",
+	},
+	{
+		"author": "野良の眼",
+		"era": "獣の刻",
+		"region": "路地屋根と原野",
+		"bg": "bg_tiger_bamboo",
+		"person": "野良猫",
+		"animal": "猫",
+		"style": "猫・烏・狼・鯨・狐など動物の視点から世界や人間を見つめる表現",
+	},
+	{
+		"author": "羽虫 渺",
+		"era": "微小界",
+		"region": "草むらの森",
+		"bg": "bg_summer_bamboo",
+		"person": "虫",
+		"animal": "蟻",
+		"style": "蟻・蝉・蝶・蜘蛛・蛍など虫の極小の視座から見た世界",
+	},
+	{
+		"author": "渋谷 零時",
+		"era": "現代日本",
+		"region": "終電の交差点",
+		"bg": "bg_plum_night",
+		"person": "会社員",
+		"animal": "なし",
+		"style": "満員電車・深夜のコンビニ・SNS・残業など現代日本の都市生活（口語・カタカナ語可）",
+	},
+	{
+		"author": "星野 軌道",
+		"era": "近未来・SF",
+		"region": "軌道ステーション",
+		"bg": "bg_moon_river",
+		"person": "AI",
+		"animal": "なし",
+		"style": "SF・宇宙航行・AIの自我・電脳空間・サイバーパンク（漢詩なら電脳・星海などの漢語、和詩はカタカナ語可）",
+	},
+	{
+		"author": "霧森 賢者",
+		"era": "異世界・幻想",
+		"region": "浮遊塔の書庫",
+		"bg": "bg_crane_pine",
+		"person": "魔導士",
+		"animal": "竜",
+		"style": "古竜・魔法・精霊・迷宮・異世界伝承などのファンタジー世界観",
+	},
+	{
+		"author": "赤道 警鐘",
+		"era": "現代・警鐘",
+		"region": "熱波と焦土の境界",
+		"bg": "bg_ocean_waves",
+		"person": "市民",
+		"animal": "なし",
+		"style": "異常気象（記録的猛暑・豪雨・渇水）や戦争の記憶・停戦への祈り",
+	},
+	{
+		"author": "網野 端末",
+		"era": "情報時代・創作",
+		"region": "光回線の彼方",
+		"bg": "bg_plum_night",
+		"person": "エンジニア",
+		"animal": "なし",
+		"style": "インターネット・スマホ・ウェブ・PC・Wi-Fi・プログラミングなどのITテクノロジーとデジタル生活",
+	},
+	{
+		"author": "健脚 鉄人",
+		"era": "現代・創作",
+		"region": "稜線と鍛錬場",
+		"bg": "bg_mountain_mist",
+		"person": "登山者",
+		"animal": "なし",
+		"style": "筋トレ・ジョギング・登山・ヨガ・ストレッチなど身体を動かす運動系趣味の爽快さと哀歓",
+	},
+]
+
+
 func request_realtime_poem(ptype: String = "haiku", season: String = "秋") -> void:
 	var api_key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
 	if api_key.is_empty():
@@ -618,16 +730,19 @@ func request_realtime_poem(ptype: String = "haiku", season: String = "秋") -> v
 		return
 
 	var type_jp: String = str(AppState.TYPE_LABELS.get(ptype, "俳句"))
+	var preset: Dictionary = REALTIME_STYLE_PRESETS[randi() % REALTIME_STYLE_PRESETS.size()]
+	var style_desc: String = str(preset.get("style", "自由な発想"))
 	var prompt := (
-		"古典の趣を大切にしたオリジナルの%sを1首創作してください。季節は「%s」でお願いします。" +
+		"既存の定型イメージに縛られない、独創的なオリジナルの%sを1首創作してください。" +
+		"季節は「%s」、作風・テーマは「%s」でお願いします。" +
 		"以下のJSONのみを返してください（マークダウン不要）: " +
-		"{\"title\":\"題名\",\"text\":\"本文（俳句・川柳は五七五を半角スペース区切り、和歌は五七五と七七を改行で分け各句は半角スペース区切り、漢詩は日本語書き下し文で各句を\\n改行）\",\"original\":\"漢詩の原文（漢詩以外は空文字）\",\"kaeriten\":\"漢詩の返り点付き原文（漢字の直後に[レ][一][二][三][上][下]を付与、例: 春眠不[レ]覚[レ]暁、漢詩以外は空文字）\",\"meaning\":\"わかりやすい現代語訳\",\"theme\":\"テーマ一語\"}"
-	) % [type_jp, season]
+		"{\"title\":\"題名\",\"text\":\"本文（俳句・川柳は五七五を半角スペース区切り、和歌は五七五と七七を改行で分け各句は半角スペース区切り、漢詩は日本語書き下し文で各句を\\n改行）\",\"original\":\"漢詩の原文（五言絶句または七言絶句、漢詩以外は空文字）\",\"kaeriten\":\"漢詩の返り点付き原文（漢字の直後に[レ][一][二][三][上][下]を付与、例: 春眠不[レ]覚[レ]暁、漢詩以外は空文字）\",\"meaning\":\"わかりやすい現代語訳\",\"theme\":\"テーマ一語\",\"animal\":\"登場する動物や虫一語（なければ「なし」）\",\"person\":\"視点や登場人物一語\"}"
+	) % [type_jp, season, style_desc]
 
 	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
 	var body := JSON.stringify({
 		"contents": [{"parts": [{"text": prompt}]}],
-		"generationConfig": {"temperature": 0.9}
+		"generationConfig": {"temperature": 1.0}
 	})
 	var headers := PackedStringArray([
 		"Content-Type: application/json",
@@ -635,6 +750,7 @@ func request_realtime_poem(ptype: String = "haiku", season: String = "秋") -> v
 	])
 	_http_llm.set_meta("req_type", ptype)
 	_http_llm.set_meta("req_season", season)
+	_http_llm.set_meta("req_preset", preset)
 	var err := _http_llm.request(url, headers, HTTPClient.METHOD_POST, body)
 	if err != OK:
 		_emit_fallback_creative_poem(ptype, "API通信不可のため内蔵の創作詩集から選びました")
@@ -643,6 +759,8 @@ func request_realtime_poem(ptype: String = "haiku", season: String = "秋") -> v
 func _on_llm_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	var req_type := str(_http_llm.get_meta("req_type", "haiku"))
 	var req_season := str(_http_llm.get_meta("req_season", "秋"))
+	var preset_var: Variant = _http_llm.get_meta("req_preset", {})
+	var preset: Dictionary = preset_var if preset_var is Dictionary else {}
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
 		_emit_fallback_creative_poem(req_type, "API接続できない環境のため内蔵の創作詩集から選びました")
 		return
@@ -670,14 +788,14 @@ func _on_llm_http_completed(result: int, response_code: int, _headers: PackedStr
 						"kaeriten": kaeriten_str,
 						"chinese": orig_str,
 						"meaning": str(poem_obj.get("meaning", "")),
-						"author": "酔虎AI詩人",
-						"era": "現代・創作",
-						"region": "リアルタイム創作",
+						"author": str(preset.get("author", "酔虎AI詩人")),
+						"era": str(preset.get("era", "現代・創作")),
+						"region": str(preset.get("region", "リアルタイム創作")),
 						"season": req_season,
-						"theme": str(poem_obj.get("theme", "月")),
-						"animal": "虎",
-						"person": "詩人",
-						"bg": "bg_tiger_bamboo",
+						"theme": str(poem_obj.get("theme", "夢")),
+						"animal": str(poem_obj.get("animal", preset.get("animal", "なし"))),
+						"person": str(poem_obj.get("person", preset.get("person", "詩人"))),
+						"bg": str(preset.get("bg", "bg_tiger_bamboo")),
 					}
 					AppState.add_realtime_poem(new_poem)
 					AppState.status_message.emit("Gemini AIが新しい詩を創作しました")

@@ -48,10 +48,16 @@ Suiko_uta_ni_asobu/
 │   ├── fonts/               # 詩歌用フォント 6種・UI/記号フォールバックフォント・ライセンス
 │   ├── shaders/             # シェーダー資産
 │   └── sprites/             # suiko_emblem.png / title_calligraphy.png
-└── docs/
-    ├── .gdignore            # Godot が docs/ 配下の画像をインポートしないための除外ファイル
-    ├── DEVELOPMENT.md       # 本ドキュメント
-    └── screenshots/         # README 用スクリーンショット（1280x720）
+├── docs/
+│   ├── .gdignore            # Godot が docs/ 配下の画像をインポートしないための除外ファイル
+│   ├── DEVELOPMENT.md       # 本ドキュメント
+│   └── screenshots/         # README 用スクリーンショット（1280x720）
+└── tools/
+    ├── .gdignore            # Godot が tools/ 配下をインポートしないための除外ファイル
+    ├── diversity_matrix.json # AI 創作詩の多様性マトリクス・仮想詩人定義
+    ├── build_creative_poems.py    # ジャンル別ソースから poems_creative.json を統合ビルド
+    ├── validate_creative_poems.py # スキーマ・返り点・重複・類似度・分布を自動検証
+    └── creative_sources/    # ジャンル別創作詩ソース（kanshi / waka / senryu / haiku）
 ```
 
 ---
@@ -107,8 +113,15 @@ flowchart TD
 
 ### 収録データ規模
 - `assets/data/poems_classic.json`: 実在の名作 323 首（`kanshi`: 75, `waka`: 124, `senryu`: 24, `haiku`: 100）
-- `assets/data/poems_creative.json`: AI 創作詩 2,040 首（各ジャンル 510 首）
-- `assets/data/authors.json`: 作者解説 164 名
+- `assets/data/poems_creative.json`: AI 創作詩 480 首（各ジャンル 120 首・12 名の仮想AI詩人ペルソナによる多彩なテーマ・視点）
+- `assets/data/authors.json`: 作者解説 176 名（実在詩人・`酔虎AI詩人` 164 名＋仮想AI詩人ペルソナ 12 名）
+
+### 創作詩データのビルド・検証手順
+`tools/creative_sources/` 配下のジャンル別ソース JSON を編集した場合、以下のコマンドで `assets/data/poems_creative.json` を再生成し、形式・返り点・重複・類似度・多様性分布を検証できます。
+```powershell
+python tools/build_creative_poems.py --strict
+python tools/validate_creative_poems.py --strict
+```
 
 ### 詩歌レコードのスキーマ例（`poems_classic.json` / `poems_creative.json`）
 
