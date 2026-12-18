@@ -72,7 +72,13 @@ var _interval_slider: HSlider
 var _interval_val_lbl: Label
 var _interval_preset_btns: Array = []
 var _aivis_url_edit: LineEdit
-var _aivis_spk_edit: LineEdit
+var _aivis_spk_opt: OptionButton
+var _aivis_spk_refresh_btn: Button
+var _aivis_speakers_http: HTTPRequest
+var _aivis_speakers: Array[Dictionary] = [] # [{"id": int, "label": String}]
+var _aivis_speakers_loaded: bool = false
+var _aivis_speakers_loading: bool = false
+var _aivis_last_fetched_url: String = ""
 var _gemini_key_edit: LineEdit
 var _settings_note_lbl: Label
 var _settings_rt_btn: Button
@@ -102,6 +108,11 @@ func _ready() -> void:
 	center.add_child(_author_modal)
 	center.add_child(_bgm_modal)
 	center.add_child(_settings_modal)
+
+	_aivis_speakers_http = HTTPRequest.new()
+	_aivis_speakers_http.timeout = 3.0
+	_aivis_speakers_http.request_completed.connect(_on_aivis_speakers_completed)
+	add_child(_aivis_speakers_http)
 
 	AppState.playlist_changed.connect(_refresh_filter_list)
 	AppState.settings_changed.connect(func() -> void:
@@ -287,6 +298,7 @@ func open_settings() -> void:
 	_sync_settings_ui()
 	_settings_modal.visible = true
 	visible = true
+	_fetch_aivis_speakers()
 
 
 func _hide_all_modals() -> void:
@@ -1047,7 +1059,7 @@ func _build_settings_modal() -> PanelContainer:
 	sep.modulate = Color(0.8, 0.7, 0.45, 0.35)
 	v.add_child(sep)
 
-	# AivisSpeech local config
+	# AivisSpeech ローカル接続設定
 	var r4 := _make_setting_row("AivisSpeech URL:")
 	_aivis_url_edit = LineEdit.new()
 	_aivis_url_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1055,18 +1067,37 @@ func _build_settings_modal() -> PanelContainer:
 	_aivis_url_edit.text_changed.connect(func(txt: String) -> void:
 		AppState.update_setting("aivis_url", txt)
 	)
+	_aivis_url_edit.text_submitted.connect(func(_txt: String) -> void:
+		_fetch_aivis_speakers()
+	)
+	_aivis_url_edit.focus_exited.connect(func() -> void:
+		var cur_url := _get_normalized_aivis_url()
+		if cur_url != _aivis_last_fetched_url:
+			_fetch_aivis_speakers()
+	)
 	r4.add_child(_aivis_url_edit)
 	v.add_child(r4)
 
-	var r5 := _make_setting_row("Aivis話者スタイルID:")
-	_aivis_spk_edit = LineEdit.new()
-	_aivis_spk_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_aivis_spk_edit.placeholder_text = "888753760"
-	_aivis_spk_edit.text_changed.connect(func(txt: String) -> void:
-		if txt.is_valid_int():
-			AppState.update_setting("aivis_speaker", int(txt))
+	var r5 := _make_setting_row("Aivis話者スタイル:")
+	var spk_box := HBoxContainer.new()
+	spk_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spk_box.add_theme_constant_override("separation", 8)
+
+	_aivis_spk_opt = OptionButton.new()
+	_aivis_spk_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_aivis_spk_opt.item_selected.connect(func(idx: int) -> void:
+		var meta: Variant = _aivis_spk_opt.get_item_metadata(idx)
+		if meta is int:
+			AppState.update_setting("aivis_speaker", int(meta))
 	)
-	r5.add_child(_aivis_spk_edit)
+	spk_box.add_child(_aivis_spk_opt)
+
+	_aivis_spk_refresh_btn = Button.new()
+	_aivis_spk_refresh_btn.text = "更新"
+	_aivis_spk_refresh_btn.pressed.connect(_fetch_aivis_speakers)
+	spk_box.add_child(_aivis_spk_refresh_btn)
+
+	r5.add_child(spk_box)
 	v.add_child(r5)
 
 	# Gemini API Key (TTS + Real-time creative generation)
@@ -1178,5 +1209,123 @@ func _sync_settings_ui() -> void:
 	_kanshi_vertical_chk.button_pressed = bool(AppState.settings.get("kanshi_vertical_mode", true))
 	_vertical_chk.button_pressed = bool(AppState.settings.get("vertical_mode", false))
 	_aivis_url_edit.text = str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101"))
-	_aivis_spk_edit.text = str(AppState.settings.get("aivis_speaker", 888753760))
+	_rebuild_aivis_speaker_dropdown()
 	_gemini_key_edit.text = str(AppState.settings.get("gemini_api_key", ""))
+
+
+func _get_normalized_aivis_url() -> String:
+	return str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
+
+
+func _fetch_aivis_speakers() -> void:
+	if _aivis_speakers_http == null:
+		return
+	var base_url := _get_normalized_aivis_url()
+	_aivis_speakers_http.cancel_request()
+	_aivis_last_fetched_url = base_url
+
+	if base_url.is_empty():
+		_aivis_speakers.clear()
+		_aivis_speakers_loaded = false
+		_aivis_speakers_loading = false
+		_rebuild_aivis_speaker_dropdown()
+		return
+
+	_aivis_speakers_loading = true
+	_rebuild_aivis_speaker_dropdown()
+
+	var url := "%s/speakers" % base_url
+	var err := _aivis_speakers_http.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
+	if err != OK:
+		_aivis_speakers.clear()
+		_aivis_speakers_loaded = false
+		_aivis_speakers_loading = false
+		_rebuild_aivis_speaker_dropdown()
+
+
+func _on_aivis_speakers_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if not _aivis_speakers_loading:
+		return
+	_aivis_speakers_loading = false
+
+	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
+		_aivis_speakers.clear()
+		_aivis_speakers_loaded = false
+		_rebuild_aivis_speaker_dropdown()
+		return
+
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if not (parsed is Array):
+		_aivis_speakers.clear()
+		_aivis_speakers_loaded = false
+		_rebuild_aivis_speaker_dropdown()
+		return
+
+	var list: Array[Dictionary] = []
+	for spk in parsed:
+		if not (spk is Dictionary):
+			continue
+		var spk_name := str(spk.get("name", "")).strip_edges()
+		var styles: Variant = spk.get("styles", [])
+		if not (styles is Array):
+			continue
+		for st in styles:
+			if not (st is Dictionary):
+				continue
+			# 読み上げ用（talk）以外のスタイルは除外する
+			var st_type := str(st.get("type", "talk"))
+			if not st_type.is_empty() and st_type != "talk":
+				continue
+			if not st.has("id"):
+				continue
+			var st_id := int(st.get("id", 0))
+			var st_name := str(st.get("name", "")).strip_edges()
+			var label := ("%s（%s）" % [spk_name, st_name]) if not st_name.is_empty() else spk_name
+			if label.is_empty():
+				label = "ID: %d" % st_id
+			list.append({"id": st_id, "label": label})
+
+	_aivis_speakers = list
+	_aivis_speakers_loaded = not list.is_empty()
+	_rebuild_aivis_speaker_dropdown()
+
+
+func _rebuild_aivis_speaker_dropdown() -> void:
+	if _aivis_spk_opt == null:
+		return
+	var cur_id := int(AppState.settings.get("aivis_speaker", 888753760))
+	_aivis_spk_opt.clear()
+
+	if _aivis_spk_refresh_btn != null:
+		_aivis_spk_refresh_btn.disabled = _aivis_speakers_loading
+		_aivis_spk_refresh_btn.text = "取得中..." if _aivis_speakers_loading else "更新"
+
+	if _aivis_speakers_loading and not _aivis_speakers_loaded:
+		_aivis_spk_opt.add_item("話者一覧を取得中...")
+		_aivis_spk_opt.disabled = true
+		return
+
+	if not _aivis_speakers_loaded or _aivis_speakers.is_empty():
+		_aivis_spk_opt.add_item("未接続（現在のID: %d）" % cur_id)
+		_aivis_spk_opt.disabled = true
+		return
+
+	_aivis_spk_opt.disabled = false
+	var sel_idx := -1
+	for i in range(_aivis_speakers.size()):
+		var entry: Dictionary = _aivis_speakers[i]
+		var spk_id := int(entry.get("id", 0))
+		_aivis_spk_opt.add_item(str(entry.get("label", "")))
+		var item_idx := _aivis_spk_opt.item_count - 1
+		_aivis_spk_opt.set_item_metadata(item_idx, spk_id)
+		if spk_id == cur_id and sel_idx == -1:
+			sel_idx = item_idx
+
+	# 保存済みの ID が取得一覧にない場合は、勝手に上書きせず一覧外として先頭へ表示する
+	if sel_idx == -1:
+		_aivis_spk_opt.add_item("現在の設定（ID: %d / 一覧外）" % cur_id)
+		var fallback_idx := _aivis_spk_opt.item_count - 1
+		_aivis_spk_opt.set_item_metadata(fallback_idx, cur_id)
+		sel_idx = fallback_idx
+
+	_aivis_spk_opt.select(sel_idx)
