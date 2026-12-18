@@ -11,9 +11,10 @@
 - **エンジン**: Godot Engine 4.8（`project.godot` の `config/features` に `"4.8"` を指定）
 - **レンダラー**: `gl_compatibility`（デスクトップ・モバイル・Web 互換重視）
 - **画面ストレッチ設定**:
-  - ベース解像度: `720 x 1280`
-  - ストレッチモード: `canvas_items` / アスペクト: `expand`
+  - ベース解像度: `1280 x 720`（PC 起動時はウィンドウ最大化、ウィンドウ表示時はモニター有効領域の約 85% サイズへ自動調整）
+  - ストレッチモード: `canvas_items` / アスペクト: `expand`（モバイル・Web・PC の縦横あらゆる画面比率に自動適応）
   - 画面サイズに応じて `UITheme.LayoutMode`（`DESKTOP` / `COMPACT_LANDSCAPE` / `PORTRAIT`）が動的に切り替わるレスポンシブ設計
+  - PC 版は `F11` / `Alt + Enter` または設定モーダルから「ウィンドウ最大化 / 全画面 / ウィンドウ表示」を切替・永続化可能
 
 ### 起動手順
 1. Godot 4.8 エディタでリポジトリ直下の `project.godot` を開きます。
@@ -179,8 +180,8 @@ python tools/validate_creative_poems.py --strict
 ## 6. ビルド・エクスポートと動作確認
 
 - **エクスポート設定**: `export_presets.cfg` は `.gitignore` 対象となっているため、各自の環境で Godot エディタの「プロジェクト > エクスポート」から Windows / Web などのプリセットを構成してビルドしてください。
-- **横長ウィンドウでの起動確認**:
-  デフォルトのビューポートサイズは縦長（`720x1280`）ですが、実行ファイルや Godot CLI に `--windowed --resolution 1280x720` を渡すことでデスクトップ横長レイアウト（`UITheme.LayoutMode.DESKTOP`）の動作やスクリーンショット撮影を再現できます。
+- **任意の解像度での起動確認**:
+  PC 版は通常ウィンドウ最大化（または前回保存した表示モード）で起動しますが、実行ファイルや Godot CLI に `--windowed --resolution 1280x720` や `--windowed --resolution 720x1280` などの CLI 引数を渡すことで自動ウィンドウ調整を上書きし、デスクトップ横長・モバイル縦長レイアウトの動作やスクリーンショット撮影を再現できます。
   ```powershell
   .\酔虎詩に遊ぶ.exe --windowed --resolution 1280x720 --position 60,60
   ```

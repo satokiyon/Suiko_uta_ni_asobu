@@ -33,6 +33,12 @@ const FILTER_LOGIC_LABELS := {
 	"or": "OR（いずれか一致）",
 }
 
+const WINDOW_MODE_LABELS := {
+	"maximized": "ウィンドウ最大化",
+	"fullscreen": "全画面表示",
+	"windowed": "ウィンドウ表示",
+}
+
 const POEM_FONT_OPTIONS := [
 	{"id": "shippori_mincho", "label": "しっぽり明朝（古典明朝）"},
 	{"id": "kaisei_tokumin", "label": "解星特ミン（力強い明朝）"},
@@ -78,6 +84,7 @@ const DEFAULT_SETTINGS := {
 	"bgm_index": 0,
 	"bgm_volume": 0.5,
 	"sfx_volume": 0.5,
+	"window_mode": "maximized", # "maximized", "fullscreen", or "windowed" (PC desktop only)
 }
 
 var authors: Dictionary = {}
@@ -103,11 +110,13 @@ var _shuffle_history_cycle_pos: Array[int] = []
 var _shuffle_history_pos: int = -1
 
 var _unsub_auto_save: Callable
+var _last_non_fullscreen_mode: String = "maximized"
 
 
 func _ready() -> void:
 	_load_databases()
 	_rebuild_playlist(false)
+	call_deferred("apply_window_mode", str(settings.get("window_mode", "maximized")), true)
 	_hydrate_from_storage()
 	_start_auto_save()
 
@@ -176,6 +185,11 @@ func _hydrate_from_storage() -> void:
 	var k_lang := str(settings.get("kanshi_lang", "ja"))
 	if k_lang != "ja" and k_lang != "zh" and k_lang != "zh_ja":
 		settings["kanshi_lang"] = "ja"
+	var w_mode := normalize_window_mode(str(settings.get("window_mode", "maximized")))
+	settings["window_mode"] = w_mode
+	if w_mode != "fullscreen":
+		_last_non_fullscreen_mode = w_mode
+	apply_window_mode(w_mode, true)
 	var p_font := UITheme.normalize_poem_font_id(str(settings.get("poem_font", UITheme.DEFAULT_POEM_FONT_ID)), UITheme.DEFAULT_POEM_FONT_ID)
 	settings["poem_font"] = p_font
 	var k_font := UITheme.normalize_poem_font_id(str(settings.get("kanshi_font", UITheme.DEFAULT_KANSHI_FONT_ID)), UITheme.DEFAULT_KANSHI_FONT_ID)
@@ -512,10 +526,87 @@ func reset_filters() -> void:
 
 
 func update_setting(key: String, value: Variant) -> void:
-	settings[key] = value
+	if key == "window_mode":
+		var normalized := normalize_window_mode(str(value))
+		settings[key] = normalized
+		apply_window_mode(normalized, false)
+	else:
+		settings[key] = value
 	settings_changed.emit()
 	if key != "gemini_api_key":
 		save_now()
+
+
+func normalize_window_mode(mode_id: String) -> String:
+	if mode_id == "fullscreen" or mode_id == "windowed":
+		return mode_id
+	return "maximized"
+
+
+func is_desktop_window_manageable() -> bool:
+	if DisplayServer.get_name() == "headless":
+		return false
+	if OS.has_feature("web") or OS.has_feature("android") or OS.has_feature("ios") or OS.has_feature("mobile"):
+		return false
+	return true
+
+
+func has_cli_window_override() -> bool:
+	var all_args: PackedStringArray = OS.get_cmdline_args()
+	all_args.append_array(OS.get_cmdline_user_args())
+	for arg in all_args:
+		if arg == "--windowed" or arg == "--fullscreen" or arg == "--maximized" or arg == "--resolution" or arg.begins_with("--resolution="):
+			return true
+	return false
+
+
+func _fit_window_to_screen() -> void:
+	var screen := DisplayServer.window_get_current_screen()
+	var usable := DisplayServer.screen_get_usable_rect(screen)
+	if usable.size.x <= 0 or usable.size.y <= 0:
+		return
+	var target_w := clampi(int(round(float(usable.size.x) * 0.85)), mini(640, usable.size.x), usable.size.x)
+	var target_h := clampi(int(round(float(usable.size.y) * 0.85)), mini(480, usable.size.y), usable.size.y)
+	var target_size := Vector2i(target_w, target_h)
+	var target_pos := usable.position + (usable.size - target_size) / 2
+	DisplayServer.window_set_size(target_size)
+	DisplayServer.window_set_position(target_pos)
+
+
+func apply_window_mode(mode_id: String, is_startup: bool = false) -> void:
+	if not is_desktop_window_manageable():
+		return
+	if is_startup and has_cli_window_override():
+		return
+	var target := normalize_window_mode(mode_id)
+	if target == "fullscreen":
+		if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	elif target == "windowed":
+		_last_non_fullscreen_mode = "windowed"
+		if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_WINDOWED:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		_fit_window_to_screen()
+	else:
+		_last_non_fullscreen_mode = "maximized"
+		if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_WINDOWED:
+			_fit_window_to_screen()
+		if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_MAXIMIZED:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
+
+
+func toggle_fullscreen() -> String:
+	if not is_desktop_window_manageable():
+		return str(settings.get("window_mode", "maximized"))
+	var cur := normalize_window_mode(str(settings.get("window_mode", "maximized")))
+	var next_mode: String
+	if cur == "fullscreen" or DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN:
+		next_mode = _last_non_fullscreen_mode if _last_non_fullscreen_mode != "fullscreen" else "maximized"
+	else:
+		_last_non_fullscreen_mode = cur
+		next_mode = "fullscreen"
+	update_setting("window_mode", next_mode)
+	return next_mode
 
 
 func is_vertical_for_poem(poem: Dictionary) -> bool:

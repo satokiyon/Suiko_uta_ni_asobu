@@ -59,6 +59,8 @@ var _setting_row_labels: Array = []
 var _tts_engine_opt: OptionButton
 var _kanshi_lang_opt: OptionButton
 var _kanshi_display_opt: OptionButton
+var _window_mode_row: GridContainer
+var _window_mode_opt: OptionButton
 var _poem_font_opt: OptionButton
 var _kanshi_font_opt: OptionButton
 var _poem_font_preview_lbl: Label
@@ -860,6 +862,21 @@ func _build_settings_modal() -> PanelContainer:
 	scroll.add_child(v)
 	body.add_child(scroll)
 
+	# Window display mode (PC desktop only)
+	_window_mode_row = _make_setting_row("画面表示モード:")
+	_window_mode_opt = OptionButton.new()
+	_window_mode_opt.add_item("ウィンドウ最大化（標準）")
+	_window_mode_opt.add_item("全画面（フルスクリーン）")
+	_window_mode_opt.add_item("ウィンドウ表示（画面サイズに自動調整）")
+	_window_mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_window_mode_opt.item_selected.connect(func(idx: int) -> void:
+		var vals := ["maximized", "fullscreen", "windowed"]
+		AppState.update_setting("window_mode", vals[clampi(idx, 0, 2)])
+	)
+	_window_mode_row.add_child(_window_mode_opt)
+	_window_mode_row.visible = AppState.is_desktop_window_manageable()
+	v.add_child(_window_mode_row)
+
 	# TTS Engine
 	var r1 := _make_setting_row("読み上げエンジン:")
 	_tts_engine_opt = OptionButton.new()
@@ -1173,6 +1190,11 @@ func _refresh_interval_presets(val: float) -> void:
 
 
 func _sync_settings_ui() -> void:
+	if _window_mode_row != null:
+		_window_mode_row.visible = AppState.is_desktop_window_manageable()
+	if _window_mode_opt != null:
+		var w_mode := AppState.normalize_window_mode(str(AppState.settings.get("window_mode", "maximized")))
+		_window_mode_opt.select(1 if w_mode == "fullscreen" else (2 if w_mode == "windowed" else 0))
 	var eng := str(AppState.settings.get("tts_engine", "default"))
 	_tts_engine_opt.select(1 if eng == "aivis" else (2 if eng == "gemini" else 0))
 	var k_lang := str(AppState.settings.get("kanshi_lang", "ja"))
