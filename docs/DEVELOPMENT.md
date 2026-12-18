@@ -1,0 +1,174 @@
+# 開発者向けガイド（Development Guide）
+
+このドキュメントでは、「酔虎詩に遊ぶ (Suiko_uta_ni_asobu)」の開発環境、プロジェクト構成、アーキテクチャ、データ仕様、およびビルド・エクスポート手順について説明します。
+
+利用者向けの概要・操作ガイドは [README.md](../README.md) を参照してください。
+
+---
+
+## 1. 開発環境・前提条件
+
+- **エンジン**: Godot Engine 4.8（`project.godot` の `config/features` に `"4.8"` を指定）
+- **レンダラー**: `gl_compatibility`（デスクトップ・モバイル・Web 互換重視）
+- **画面ストレッチ設定**:
+  - ベース解像度: `720 x 1280`
+  - ストレッチモード: `canvas_items` / アスペクト: `expand`
+  - 画面サイズに応じて `UITheme.LayoutMode`（`DESKTOP` / `COMPACT_LANDSCAPE` / `PORTRAIT`）が動的に切り替わるレスポンシブ設計
+
+### 起動手順
+1. Godot 4.8 エディタでリポジトリ直下の `project.godot` を開きます。
+2. メインシーン `res://scenes/main.tscn` を実行（`F5`）します。
+
+---
+
+## 2. ディレクトリ構成
+
+```text
+Suiko_uta_ni_asobu/
+├── project.godot            # Godot プロジェクト設定（Autoload・描画・ストレッチ設定）
+├── scenes/
+│   └── main.tscn            # メインシーン（AmbientStage / HUDLayer / ModalLayer / TitleLayer）
+├── scripts/
+│   ├── app_state.gd         # Autoload: アプリ状態・詩歌DB・フィルタ・お気に入り・設定永続化
+│   ├── audio_manager.gd     # Autoload: BGM 20曲クロスフェード再生・効果音管理
+│   ├── tts_manager.gd       # Autoload: マルチエンジン TTS 朗読・リアルタイム創作詩生成
+│   ├── tts_reading_normalizer.gd # 朗読用テキスト正規化・句切れ分割補助
+│   ├── main.gd              # タイトル画面・朗読HUD・入力ショートカット・画面遷移制御
+│   ├── modal_panels.gd      # 絞り込み・一覧／BGM選択／読み上げ・設定／作者解説モーダル
+│   ├── vertical_poem_view.gd # 縦書き／横書き描画・返り点（レ点/一二点）・漢詩書き下し表示
+│   ├── ambient_stage.gd     # 水墨画風背景 12種クロスフェード・季節パーティクル演出
+│   └── ui_theme.gd          # 共通配色・テーマ生成・フォントキャッシュ・レイアウト判定
+├── pillowfort/
+│   ├── storage.gd           # Autoload: 設定・お気に入りの永続化ラッパー
+│   └── gamepad.gd           # Autoload: ゲームパッド入力サポート
+├── assets/
+│   ├── audio/               # bgm_01.ogg〜bgm_20.ogg、sfx_*.wav (4種)
+│   ├── backgrounds/         # 水墨画風背景画像 (12種)
+│   ├── data/                # poems_classic.json / poems_creative.json / authors.json
+│   ├── fonts/               # 詩歌用フォント 6種・UI/記号フォールバックフォント・ライセンス
+│   ├── shaders/             # シェーダー資産
+│   └── sprites/             # suiko_emblem.png / title_calligraphy.png
+└── docs/
+    ├── .gdignore            # Godot が docs/ 配下の画像をインポートしないための除外ファイル
+    ├── DEVELOPMENT.md       # 本ドキュメント
+    └── screenshots/         # README 用スクリーンショット（1280x720）
+```
+
+---
+
+## 3. アーキテクチャ概要
+
+状態管理・音声・朗読・ストレージは `project.godot` の `[autoload]` によりシングルトンとして常駐し、シグナル駆動で `main.tscn` 配下の UI と連携します。
+
+```mermaid
+flowchart TD
+    subgraph Autoloads["Autoload シングルトン"]
+        Storage["PillowfortStorage"]
+        Gamepad["PillowfortGamepad"]
+        AppState["AppState（DB・フィルタ・設定）"]
+        Audio["AudioManager（BGM・SFX）"]
+        TTS["TTSManager（TTS・AI創作）"]
+    end
+
+    subgraph MainScene["scenes/main.tscn (scripts/main.gd)"]
+        Ambient["AmbientStage（背景・季節演出）"]
+        Title["TitleLayer（タイトル画面）"]
+        HUD["HUDLayer（朗読画面・VerticalPoemView）"]
+        Modals["ModalLayer（modal_panels.gd）"]
+    end
+
+    Storage <--> AppState
+    AppState -- "current_poem_changed / settings_changed" --> MainScene
+    AppState -- "settings_changed" --> Audio
+    HUD -- "朗読操作・設定変更" --> TTS
+    TTS -- "recital_started / progress / finished" --> HUD
+    TTS -- "realtime_poem_ready" --> AppState
+    Modals -- "フィルタ・設定更新" --> AppState
+```
+
+### 主要スクリプトの責務
+
+| スクリプト | 主な役割 |
+| --- | --- |
+| `scripts/app_state.gd` | JSON データの読み込み、モード・ジャンル・属性（季節/テーマ/動物/人物/時代/地域/作者）の AND/OR フィルタ、シャッフル履歴管理、お気に入り・設定の自動保存（キー：`suiko_uta_save_v1`）。 |
+| `scripts/main.gd` | タイトルオーバーレイと朗読ステージの構築、レスポンシブ再計算、キーボード・タッチスワイプ入力処理、各シグナルの UI 反映。 |
+| `scripts/vertical_poem_view.gd` | 縦書き・横書きレイアウト描画。漢詩では `[レ]` `[一]` `[二]` などの返り点タグを解析してルビ状に描画し、`original_only` / `side_by_side` / `replace` の 3 表示モードを切り替え。 |
+| `scripts/modal_panels.gd` | 「絞り込み・一覧」「BGM 選択」「読み上げ・設定」「作者解説」の 4 モーダル UI を管理。 |
+| `scripts/ambient_stage.gd` | 詩の `bg` キーと `season` に応じて 12 種の水墨画背景をクロスフェードし、季節パーティクルを描画。 |
+| `scripts/audio_manager.gd` | 2 基の `AudioStreamPlayer` を交互に使い、BGM 20 曲を自然なフェードでループ／切替。 |
+| `scripts/tts_manager.gd` | ジャンル別の句切れ分割（漢詩の行、和歌 5-7-5-7-7、俳句・川柳 5-7-5）と、OS TTS / Web Speech API / AivisSpeech / Gemini TTS の統一制御、Gemini API による創作詩生成。 |
+| `scripts/ui_theme.gd` | 墨・和紙・金・朱を基調としたテーマ生成、`LayoutMode` 判定、フォントおよび記号・絵文字フォールバックのキャッシュ。 |
+
+---
+
+## 4. データファイル仕様
+
+詩歌・作者データは `assets/data/` 配下の UTF-8 JSON ファイルとして管理されています。
+
+### 収録データ規模
+- `assets/data/poems_classic.json`: 実在の名作 323 首（`kanshi`: 75, `waka`: 124, `senryu`: 24, `haiku`: 100）
+- `assets/data/poems_creative.json`: AI 創作詩 2,040 首（各ジャンル 510 首）
+- `assets/data/authors.json`: 作者解説 164 名
+
+### 詩歌レコードのスキーマ例（`poems_classic.json` / `poems_creative.json`）
+
+```json
+{
+  "id": "c_kan_0001",
+  "mode": "classic",
+  "type": "kanshi",
+  "title": "静夜思",
+  "text": "牀前 明月を看る\n疑うらくは是れ 地上の霜かと\n頭を挙げて 山月を望み\n頭を低れて 故郷を思う",
+  "original": "牀前看月光\n疑是地上霜\n挙頭望山月\n低頭思故郷",
+  "chinese": "牀前看月光\n疑是地上霜\n挙頭望山月\n低頭思故郷",
+  "meaning": "寝床の前に差し込む明るい月の光を見て、地面に降りた霜かと思った。頭を上げて山の端の月を眺め、頭を垂れて遠い故郷を思い出す。",
+  "author": "李白",
+  "era": "唐",
+  "region": "長安・蜀",
+  "season": "秋",
+  "theme": "月",
+  "animal": "なし",
+  "person": "旅人",
+  "bg": "bg_moon_river",
+  "kaeriten": "牀前看[二]月光[一]\n疑是地上霜\n挙[レ]頭望[二]山月[一]\n低[レ]頭思[二]故郷[一]"
+}
+```
+
+- `type`: `"kanshi"` / `"waka"` / `"senryu"` / `"haiku"`
+- `bg`: `ambient_stage.gd` の `BG_MAP` に定義された背景キー（未定義時は `bg_moon_river` にフォールバック）
+- `kaeriten`（漢詩のみ任意）: `[レ]` `[一]` `[二]` などの角括弧記法で返り点を指定
+
+### 作者レコードのスキーマ例（`authors.json`）
+
+```json
+{
+  "李白": {
+    "era": "唐",
+    "region": "長安・蜀",
+    "bio": "盛唐を代表する詩人（701-762）。..."
+  }
+}
+```
+
+---
+
+## 5. TTS 連携とセキュリティ設計
+
+- **マルチエンジン対応（`scripts/tts_manager.gd`）**:
+  - `default`: デスクトップでは OS 標準 TTS、Web エクスポート時はブラウザの Web Speech API を使用します。
+  - `aivis`: ローカルの AivisSpeech API（デフォルト `http://127.0.0.1:10101`）へ `audio_query` → `synthesis` の 2 段階でリクエストします。接続失敗・タイムアウト時は `default` へ自動フォールバックします。
+  - `gemini`: 設定された Gemini API キーを用いて Gemini TTS で音声を生成します。また創作モードではリアルタイム詩歌生成にも利用できます。
+- **API キーの非永続化**:
+  - `AppState` の永続化処理において `gemini_api_key` は保存対象から除外され、実行時のメモリ上のみで保持されます。
+
+---
+
+## 6. ビルド・エクスポートと動作確認
+
+- **エクスポート設定**: `export_presets.cfg` は `.gitignore` 対象となっているため、各自の環境で Godot エディタの「プロジェクト > エクスポート」から Windows / Web などのプリセットを構成してビルドしてください。
+- **横長ウィンドウでの起動確認**:
+  デフォルトのビューポートサイズは縦長（`720x1280`）ですが、実行ファイルや Godot CLI に `--windowed --resolution 1280x720` を渡すことでデスクトップ横長レイアウト（`UITheme.LayoutMode.DESKTOP`）の動作やスクリーンショット撮影を再現できます。
+  ```powershell
+  .\酔虎詩に遊ぶ.exe --windowed --resolution 1280x720 --position 60,60
+  ```
+- **ドキュメント用画像の除外**: `docs/.gdignore` を配置しているため、`docs/screenshots/` に追加した画像は Godot エディタのリソースインポート対象になりません。
