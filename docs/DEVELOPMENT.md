@@ -58,6 +58,7 @@ Suiko_uta_ni_asobu/
     ├── diversity_matrix.json # AI 創作詩の多様性マトリクス・仮想詩人定義
     ├── build_creative_poems.py    # ジャンル別ソースから poems_creative.json を統合ビルド
     ├── validate_creative_poems.py # スキーマ・返り点・重複・類似度・分布を自動検証
+    ├── audit_tts_readings.py      # TTS 読み辞書の静的 Lint・名作副作用チェック・AivisSpeech 実測監査
     └── creative_sources/    # ジャンル別創作詩ソース（kanshi / waka / senryu / haiku）
 ```
 
@@ -122,6 +123,10 @@ flowchart TD
 ```powershell
 python tools/build_creative_poems.py --strict
 python tools/validate_creative_poems.py --strict
+# TTS 読み辞書のオフライン静的 Lint（重複・スペース跨ぎ・二次置換衝突検査）
+python tools/audit_tts_readings.py --offline-lint
+# ローカル AivisSpeech 起動時に全創作詩の実測読みを監査
+python tools/audit_tts_readings.py --audit-aivis --include-meaning
 ```
 
 ### 詩歌レコードのスキーマ例（`poems_classic.json` / `poems_creative.json`）
