@@ -13,7 +13,8 @@ var _kanshi_display_mode: String = "original_only" # "original_only", "side_by_s
 var _highlight_ratio: float = 0.0
 var _layout_mode: int = UITheme.LayoutMode.DESKTOP
 var _viewport_size: Vector2 = Vector2(1280.0, 720.0)
-var _poem_font_id: String = "mincho_classic"
+var _poem_font_id: String = UITheme.DEFAULT_POEM_FONT_ID
+var _kanshi_font_id: String = UITheme.DEFAULT_KANSHI_FONT_ID
 
 
 func _ready() -> void:
@@ -31,7 +32,8 @@ func set_poem(
 	kanshi_display_mode: String = "original_only",
 	layout_mode: int = -1,
 	viewport_size: Vector2 = Vector2.ZERO,
-	poem_font_id: String = "mincho_classic"
+	poem_font_id: String = UITheme.DEFAULT_POEM_FONT_ID,
+	kanshi_font_id: String = UITheme.DEFAULT_KANSHI_FONT_ID
 ) -> void:
 	_poem_text = poem_text
 	_original_text = original_text
@@ -45,11 +47,17 @@ func set_poem(
 		_viewport_size = viewport_size
 	if not poem_font_id.is_empty():
 		_poem_font_id = poem_font_id
+	if not kanshi_font_id.is_empty():
+		_kanshi_font_id = kanshi_font_id
 	_rebuild()
 
 
 func _apply_poem_font(lbl: Label) -> void:
 	UITheme.apply_poem_style(lbl, _poem_font_id)
+
+
+func _apply_kanshi_font(lbl: Label) -> void:
+	UITheme.apply_poem_style(lbl, _kanshi_font_id)
 
 
 func set_layout_metrics(layout_mode: int, viewport_size: Vector2) -> void:
@@ -135,7 +143,7 @@ func _make_kanbun_char_cell(
 	kanji_lbl.position = Vector2(left_pad, 0)
 	kanji_lbl.size = Vector2(cell_w - left_pad, cell_h)
 	kanji_lbl.add_theme_font_size_override("font_size", char_fs)
-	_apply_poem_font(kanji_lbl)
+	_apply_kanshi_font(kanji_lbl)
 	kanji_lbl.add_theme_color_override("font_color", main_color)
 	kanji_lbl.add_theme_constant_override("outline_size", outline_sz)
 	kanji_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.02, 0.04, 0.88))

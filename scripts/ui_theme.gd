@@ -24,120 +24,78 @@ const COL_TEXT_MAIN := Color(0.96, 0.93, 0.87, 1.0)
 const COL_TEXT_SUB := Color(0.82, 0.77, 0.66, 0.95)
 const COL_TEXT_DIM := Color(0.66, 0.63, 0.57, 0.90)
 
+const DEFAULT_POEM_FONT_ID := "shippori_mincho"
+const DEFAULT_KANSHI_FONT_ID := "yuji_syuku"
+
+const POEM_FONT_PATHS := {
+	"shippori_mincho": "res://assets/fonts/ShipporiMincho-Regular.ttf",
+	"kaisei_tokumin": "res://assets/fonts/KaiseiTokumin-Regular.ttf",
+	"yuji_syuku": "res://assets/fonts/YujiSyuku-Regular.ttf",
+	"yuji_mai": "res://assets/fonts/YujiMai-Regular.ttf",
+	"lxgw_wenkai_tc": "res://assets/fonts/LXGWWenKaiTC-Regular.ttf",
+	"zhuque_fangsong": "res://assets/fonts/ZhuqueFangsong-Regular.ttf",
+}
+
 static var _poem_font_cache: Dictionary = {}
-static var _poem_mat_cache: Dictionary = {}
-static var _poem_shader: Shader = null
-static var _base_cjk_font: Font = null
-static var _fallback_fonts: Array[Font] = []
+static var _raw_font_cache: Dictionary = {}
+static var _symbol_fallback_fonts: Array[Font] = []
 
 
-static func _ensure_base_fonts() -> void:
-	if _base_cjk_font == null and ResourceLoader.exists("res://assets/fonts/NotoSansCJK-Regular.otf"):
-		var f: Variant = load("res://assets/fonts/NotoSansCJK-Regular.otf")
-		if f is Font:
-			_base_cjk_font = f
-	if _fallback_fonts.is_empty():
+static func _ensure_symbol_fallbacks() -> void:
+	if _symbol_fallback_fonts.is_empty():
 		for p in ["res://assets/fonts/NotoSansSymbols2-Regular.ttf", "res://assets/fonts/NotoEmoji-Regular.ttf"]:
 			if ResourceLoader.exists(p):
 				var fb: Variant = load(p)
 				if fb is Font:
-					_fallback_fonts.append(fb)
-	if _poem_shader == null and ResourceLoader.exists("res://assets/shaders/poem_calligraphy.gdshader"):
-		var s: Variant = load("res://assets/shaders/poem_calligraphy.gdshader")
-		if s is Shader:
-			_poem_shader = s
+					_symbol_fallback_fonts.append(fb)
 
 
-static func normalize_poem_font_id(font_id: String) -> String:
-	match font_id:
-		"mincho_classic", "kaisho_brush", "gyosho_flow", "sumi_bold", "kana_delicate", "sekihi_tall":
-			return font_id
-		"classic_brush":
-			return "mincho_classic"
-		"bold_sumi":
-			return "sumi_bold"
-		"delicate_kana":
-			return "kana_delicate"
-		"scroll_tall":
-			return "sekihi_tall"
-		"stately_wide":
-			return "kaisho_brush"
-		_:
-			return "mincho_classic"
+static func _load_raw_poem_font(font_id: String) -> Font:
+	if _raw_font_cache.has(font_id):
+		return _raw_font_cache[font_id]
+	var path := str(POEM_FONT_PATHS.get(font_id, ""))
+	if not path.is_empty() and ResourceLoader.exists(path):
+		var loaded: Variant = load(path)
+		if loaded is Font:
+			_raw_font_cache[font_id] = loaded
+			return loaded
+	return null
+
+
+static func normalize_poem_font_id(font_id: String, default_id: String = DEFAULT_POEM_FONT_ID) -> String:
+	if POEM_FONT_PATHS.has(font_id):
+		return font_id
+	return default_id if POEM_FONT_PATHS.has(default_id) else DEFAULT_POEM_FONT_ID
 
 
 static func get_poem_font(font_id: String) -> Font:
 	var key := normalize_poem_font_id(font_id)
 	if _poem_font_cache.has(key):
 		return _poem_font_cache[key]
-	_ensure_base_fonts()
-	if _base_cjk_font == null:
+	_ensure_symbol_fallbacks()
+
+	var base_font := _load_raw_poem_font(key)
+	if base_font == null:
+		base_font = _load_raw_poem_font(DEFAULT_POEM_FONT_ID)
+	if base_font == null:
 		return null
 
 	var fv := FontVariation.new()
-	fv.base_font = _base_cjk_font
-	if not _fallback_fonts.is_empty():
-		fv.fallbacks = _fallback_fonts
+	fv.base_font = base_font
 
-	match key:
-		"kaisho_brush":
-			fv.variation_embolden = 0.14
-			fv.variation_transform = Transform2D(Vector2(1.00, 0.0), Vector2(-0.04, 1.04), Vector2.ZERO)
-			fv.spacing_glyph = 2
-		"gyosho_flow":
-			fv.variation_embolden = 0.10
-			fv.variation_transform = Transform2D(Vector2(0.95, 0.0), Vector2(-0.24, 1.06), Vector2.ZERO)
-			fv.spacing_glyph = 1
-		"sumi_bold":
-			fv.variation_embolden = 0.44
-			fv.variation_transform = Transform2D(Vector2(1.06, 0.0), Vector2(-0.07, 1.03), Vector2.ZERO)
-			fv.spacing_glyph = 2
-		"kana_delicate":
-			fv.variation_embolden = -0.18
-			fv.variation_transform = Transform2D(Vector2(0.94, 0.0), Vector2(-0.09, 1.05), Vector2.ZERO)
-			fv.spacing_glyph = 2
-		"sekihi_tall":
-			fv.variation_embolden = 0.12
-			fv.variation_transform = Transform2D(Vector2(0.82, 0.0), Vector2(0.0, 1.14), Vector2.ZERO)
-			fv.spacing_glyph = 1
-		_:
-			# mincho_classic (default)
-			fv.variation_embolden = 0.04
-			fv.variation_transform = Transform2D(Vector2(0.98, 0.0), Vector2(0.0, 1.03), Vector2.ZERO)
-			fv.spacing_glyph = 1
+	# 中国語フォント等で仮名や一部日本漢字が欠落してもブロック体に落ちないよう、明朝体を先頭フォールバックにする
+	var fallbacks: Array[Font] = []
+	if key != DEFAULT_POEM_FONT_ID:
+		var mincho_fb := _load_raw_poem_font(DEFAULT_POEM_FONT_ID)
+		if mincho_fb != null:
+			fallbacks.append(mincho_fb)
+	for sym_fb in _symbol_fallback_fonts:
+		fallbacks.append(sym_fb)
+	if not fallbacks.is_empty():
+		fv.fallbacks = fallbacks
 
 	_poem_font_cache[key] = fv
 	return fv
-
-
-static func get_poem_font_material(font_id: String) -> ShaderMaterial:
-	var key := normalize_poem_font_id(font_id)
-	if _poem_mat_cache.has(key):
-		return _poem_mat_cache[key]
-	_ensure_base_fonts()
-	if _poem_shader == null:
-		return null
-
-	var mode := 0
-	match key:
-		"mincho_classic":
-			mode = 0
-		"kaisho_brush":
-			mode = 1
-		"gyosho_flow":
-			mode = 2
-		"sumi_bold":
-			mode = 3
-		"kana_delicate":
-			mode = 4
-		"sekihi_tall":
-			mode = 5
-
-	var mat := ShaderMaterial.new()
-	mat.shader = _poem_shader
-	mat.set_shader_parameter("style_mode", mode)
-	_poem_mat_cache[key] = mat
-	return mat
 
 
 static func apply_poem_style(lbl: Label, font_id: String) -> void:
@@ -146,9 +104,7 @@ static func apply_poem_style(lbl: Label, font_id: String) -> void:
 	var f: Font = get_poem_font(font_id)
 	if f != null:
 		lbl.add_theme_font_override("font", f)
-	var mat: ShaderMaterial = get_poem_font_material(font_id)
-	if mat != null:
-		lbl.material = mat
+	lbl.material = null
 
 
 

@@ -34,13 +34,15 @@ const FILTER_LOGIC_LABELS := {
 }
 
 const POEM_FONT_OPTIONS := [
-	{"id": "mincho_classic", "label": "明朝・典雅（しっぽり明朝調）"},
-	{"id": "kaisho_brush", "label": "毛筆・楷書（端正な筆文字調）"},
-	{"id": "gyosho_flow", "label": "毛筆・行書（流麗な筆運び調）"},
-	{"id": "sumi_bold", "label": "豪快・太筆（力強い墨跡・書道調）"},
-	{"id": "kana_delicate", "label": "繊細・細筆（優美な仮名・古筆調）"},
-	{"id": "sekihi_tall", "label": "古碑・縦長（掛け軸・石碑明朝調）"},
+	{"id": "shippori_mincho", "label": "しっぽり明朝（古典明朝）"},
+	{"id": "kaisei_tokumin", "label": "解星特ミン（力強い明朝）"},
+	{"id": "yuji_syuku", "label": "佑字【肅】（端正な毛筆）"},
+	{"id": "yuji_mai", "label": "佑字【舞】（流麗な毛筆）"},
+	{"id": "lxgw_wenkai_tc", "label": "霞鶩文楷 TC（中国楷書）"},
+	{"id": "zhuque_fangsong", "label": "朱雀仿宋（古典仿宋）"},
 ]
+
+const FONT_DEFAULTS_VERSION := 2
 
 const DEFAULT_SETTINGS := {
 	"filter_logic": "and", # "and" or "or"
@@ -58,7 +60,9 @@ const DEFAULT_SETTINGS := {
 	"vertical_mode": false,
 	"kanshi_vertical_mode": true,
 	"kanshi_display_mode": "original_only", # "original_only", "side_by_side", "replace"
-	"poem_font": "mincho_classic",
+	"poem_font": "shippori_mincho",
+	"kanshi_font": "yuji_syuku",
+	"font_defaults_version": FONT_DEFAULTS_VERSION,
 	"show_original_kanji": true,
 	"show_meaning": true,
 	"read_meaning_tts": false,
@@ -172,8 +176,15 @@ func _hydrate_from_storage() -> void:
 	var k_lang := str(settings.get("kanshi_lang", "ja"))
 	if k_lang != "ja" and k_lang != "zh" and k_lang != "zh_ja":
 		settings["kanshi_lang"] = "ja"
-	var p_font := UITheme.normalize_poem_font_id(str(settings.get("poem_font", "mincho_classic")))
+	var p_font := UITheme.normalize_poem_font_id(str(settings.get("poem_font", UITheme.DEFAULT_POEM_FONT_ID)), UITheme.DEFAULT_POEM_FONT_ID)
 	settings["poem_font"] = p_font
+	var k_font := UITheme.normalize_poem_font_id(str(settings.get("kanshi_font", UITheme.DEFAULT_KANSHI_FONT_ID)), UITheme.DEFAULT_KANSHI_FONT_ID)
+	settings["kanshi_font"] = k_font
+	# 旧デフォルト設定が保存されていた場合、一度だけ新しい漢詩デフォルト（佑字【肅】）へ移行する
+	var saved_font_ver := int(_finite_float(saved_settings.get("font_defaults_version", 0.0), 0.0)) if saved_settings is Dictionary else 0
+	if saved_font_ver < FONT_DEFAULTS_VERSION:
+		settings["kanshi_font"] = UITheme.DEFAULT_KANSHI_FONT_ID
+		settings["font_defaults_version"] = FONT_DEFAULTS_VERSION
 	_normalize_filter_settings()
 
 	var saved_favs: Variant = raw.get("favorites")
@@ -197,8 +208,13 @@ func is_valid_poem_font(font_id: String) -> bool:
 
 
 func get_poem_font_id() -> String:
-	var f_id := UITheme.normalize_poem_font_id(str(settings.get("poem_font", "mincho_classic")))
-	return f_id if is_valid_poem_font(f_id) else "mincho_classic"
+	var f_id := UITheme.normalize_poem_font_id(str(settings.get("poem_font", UITheme.DEFAULT_POEM_FONT_ID)), UITheme.DEFAULT_POEM_FONT_ID)
+	return f_id if is_valid_poem_font(f_id) else UITheme.DEFAULT_POEM_FONT_ID
+
+
+func get_kanshi_font_id() -> String:
+	var f_id := UITheme.normalize_poem_font_id(str(settings.get("kanshi_font", UITheme.DEFAULT_KANSHI_FONT_ID)), UITheme.DEFAULT_KANSHI_FONT_ID)
+	return f_id if is_valid_poem_font(f_id) else UITheme.DEFAULT_KANSHI_FONT_ID
 
 
 func is_all_filter_value(val: String) -> bool:

@@ -901,7 +901,7 @@ func _display_poem(poem: Dictionary, animate: bool) -> void:
 	_update_header_counters()
 	if poem.is_empty():
 		_poem_title_lbl.text = "該当する詩がありません"
-		_poem_view.set_poem("絞り込み条件を変更するか、\nお気に入りを登録してください。", "", false, false, "", "original_only", _layout_mode, _last_vp_size, AppState.get_poem_font_id())
+		_poem_view.set_poem("絞り込み条件を変更するか、\nお気に入りを登録してください。", "", false, false, "", "original_only", _layout_mode, _last_vp_size, AppState.get_poem_font_id(), AppState.get_kanshi_font_id())
 		_poem_meta_lbl.text = ""
 		_meaning_lbl.text = ""
 		_meaning_panel.visible = false
@@ -918,7 +918,8 @@ func _display_poem(poem: Dictionary, animate: bool) -> void:
 		var t_lbl: String = str(AppState.TYPE_LABELS.get(ptype, ""))
 		var title := str(poem.get("title", ""))
 		_poem_title_lbl.text = "― %s（%s） ―" % [title, t_lbl]
-		UITheme.apply_poem_style(_poem_title_lbl, AppState.get_poem_font_id())
+		var title_font_id := AppState.get_kanshi_font_id() if is_kanshi else AppState.get_poem_font_id()
+		UITheme.apply_poem_style(_poem_title_lbl, title_font_id)
 
 		var vertical := AppState.is_vertical_for_poem(poem)
 		var k_mode := str(AppState.settings.get("kanshi_display_mode", "original_only"))
@@ -931,7 +932,8 @@ func _display_poem(poem: Dictionary, animate: bool) -> void:
 			k_mode,
 			_layout_mode,
 			_last_vp_size,
-			AppState.get_poem_font_id()
+			AppState.get_poem_font_id(),
+			AppState.get_kanshi_font_id()
 		)
 
 		var author := str(poem.get("author", ""))

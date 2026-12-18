@@ -60,7 +60,9 @@ var _tts_engine_opt: OptionButton
 var _kanshi_lang_opt: OptionButton
 var _kanshi_display_opt: OptionButton
 var _poem_font_opt: OptionButton
+var _kanshi_font_opt: OptionButton
 var _poem_font_preview_lbl: Label
+var _kanshi_font_preview_lbl: Label
 var _read_meaning_chk: CheckButton
 var _kanshi_vertical_chk: CheckButton
 var _vertical_chk: CheckButton
@@ -220,8 +222,11 @@ func apply_responsive_layout(layout_mode: int, vp_size: Vector2) -> void:
 		lbl.custom_minimum_size = Vector2(0, 0) if is_portrait else Vector2((200.0 if is_compact else 180.0) * s, 0)
 	if _settings_note_lbl != null:
 		_settings_note_lbl.add_theme_font_size_override("font_size", maxi(12, int(round((20.0 if is_portrait else (15.0 if is_compact else 13.0)) * s))))
+	var prev_fs := maxi(16, int(round((26.0 if is_portrait else (22.0 if is_compact else 20.0)) * s)))
 	if _poem_font_preview_lbl != null:
-		_poem_font_preview_lbl.add_theme_font_size_override("font_size", maxi(16, int(round((26.0 if is_portrait else (22.0 if is_compact else 20.0)) * s))))
+		_poem_font_preview_lbl.add_theme_font_size_override("font_size", prev_fs)
+	if _kanshi_font_preview_lbl != null:
+		_kanshi_font_preview_lbl.add_theme_font_size_override("font_size", prev_fs)
 	if _settings_rt_btn != null:
 		_settings_rt_btn.custom_minimum_size = Vector2(0, 72.0 * s) if is_portrait else (Vector2(0, 48.0 * s) if is_compact else Vector2(0, 0))
 		UITheme.style_accent_button(_settings_rt_btn, true, m, s)
@@ -956,32 +961,64 @@ func _build_settings_modal() -> PanelContainer:
 	r_kdisp.add_child(_kanshi_display_opt)
 	v.add_child(r_kdisp)
 
-	# Poem display font selector (詩の表示フォント)
-	var r_font := _make_setting_row("詩の表示フォント:")
+	# 和歌・俳句・川柳（および漢詩の書き下し文）用フォント選択
+	var r_font := _make_setting_row("和歌・俳句・川柳フォント:")
 	_poem_font_opt = OptionButton.new()
 	for fopt in AppState.POEM_FONT_OPTIONS:
 		_poem_font_opt.add_item(str(fopt.get("label", "")))
 	_poem_font_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_poem_font_opt.item_selected.connect(func(idx: int) -> void:
 		var safe_idx := clampi(idx, 0, AppState.POEM_FONT_OPTIONS.size() - 1)
-		var fid := str(AppState.POEM_FONT_OPTIONS[safe_idx].get("id", "mincho_classic"))
+		var fid := str(AppState.POEM_FONT_OPTIONS[safe_idx].get("id", UITheme.DEFAULT_POEM_FONT_ID))
 		AppState.update_setting("poem_font", fid)
 		_refresh_poem_font_preview(fid)
 	)
 	r_font.add_child(_poem_font_opt)
 	v.add_child(r_font)
 
+	# 漢詩（原文・タイトル）用フォント選択
+	var r_kfont := _make_setting_row("漢詩フォント:")
+	_kanshi_font_opt = OptionButton.new()
+	for fopt in AppState.POEM_FONT_OPTIONS:
+		_kanshi_font_opt.add_item(str(fopt.get("label", "")))
+	_kanshi_font_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_kanshi_font_opt.item_selected.connect(func(idx: int) -> void:
+		var safe_idx := clampi(idx, 0, AppState.POEM_FONT_OPTIONS.size() - 1)
+		var fid := str(AppState.POEM_FONT_OPTIONS[safe_idx].get("id", UITheme.DEFAULT_KANSHI_FONT_ID))
+		AppState.update_setting("kanshi_font", fid)
+		_refresh_kanshi_font_preview(fid)
+	)
+	r_kfont.add_child(_kanshi_font_opt)
+	v.add_child(r_kfont)
+
+	# フォントプレビュー（上段：漢詩フォント、下段：和歌・俳句・川柳フォント）
 	var font_prev_panel := PanelContainer.new()
 	font_prev_panel.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.08, 0.09, 0.13, 0.78), UITheme.COL_GOLD_BORDER, 10, 1, 14, 10))
+	var prev_vbox := VBoxContainer.new()
+	prev_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	prev_vbox.add_theme_constant_override("separation", 6)
+
+	_kanshi_font_preview_lbl = Label.new()
+	_kanshi_font_preview_lbl.text = "春眠不覚暁　処処聞啼鳥"
+	_kanshi_font_preview_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_kanshi_font_preview_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_kanshi_font_preview_lbl.add_theme_font_size_override("font_size", 24)
+	_kanshi_font_preview_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_MAIN)
+	_kanshi_font_preview_lbl.add_theme_constant_override("outline_size", 3)
+	_kanshi_font_preview_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.02, 0.04, 0.85))
+	prev_vbox.add_child(_kanshi_font_preview_lbl)
+
 	_poem_font_preview_lbl = Label.new()
-	_poem_font_preview_lbl.text = "春眠不覚暁　処処聞啼鳥\n古池や蛙飛びこむ水の音"
+	_poem_font_preview_lbl.text = "古池や蛙飛びこむ水の音"
 	_poem_font_preview_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_poem_font_preview_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_poem_font_preview_lbl.add_theme_font_size_override("font_size", 24)
-	_poem_font_preview_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_MAIN)
+	_poem_font_preview_lbl.add_theme_color_override("font_color", UITheme.COL_GOLD_BRIGHT)
 	_poem_font_preview_lbl.add_theme_constant_override("outline_size", 3)
 	_poem_font_preview_lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.02, 0.04, 0.85))
-	font_prev_panel.add_child(_poem_font_preview_lbl)
+	prev_vbox.add_child(_poem_font_preview_lbl)
+
+	font_prev_panel.add_child(prev_vbox)
 	v.add_child(font_prev_panel)
 
 	# Toggles
@@ -1089,6 +1126,12 @@ func _refresh_poem_font_preview(font_id: String) -> void:
 	UITheme.apply_poem_style(_poem_font_preview_lbl, font_id)
 
 
+func _refresh_kanshi_font_preview(font_id: String) -> void:
+	if _kanshi_font_preview_lbl == null:
+		return
+	UITheme.apply_poem_style(_kanshi_font_preview_lbl, font_id)
+
+
 func _refresh_interval_presets(val: float) -> void:
 	var s := UITheme.get_ui_scale(_layout_mode, _vp_size)
 	for entry in _interval_preset_btns:
@@ -1114,6 +1157,16 @@ func _sync_settings_ui() -> void:
 	if _poem_font_opt != null:
 		_poem_font_opt.select(font_sel)
 	_refresh_poem_font_preview(cur_font)
+
+	var cur_kfont := AppState.get_kanshi_font_id()
+	var kfont_sel := 0
+	for i in range(AppState.POEM_FONT_OPTIONS.size()):
+		if str(AppState.POEM_FONT_OPTIONS[i].get("id", "")) == cur_kfont:
+			kfont_sel = i
+			break
+	if _kanshi_font_opt != null:
+		_kanshi_font_opt.select(kfont_sel)
+	_refresh_kanshi_font_preview(cur_kfont)
 	var r := float(AppState.settings.get("speech_rate", 0.85))
 	_rate_slider.set_value_no_signal(r)
 	_rate_val_lbl.text = "%.2fx" % r
