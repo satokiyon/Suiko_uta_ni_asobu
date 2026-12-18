@@ -1126,15 +1126,17 @@ func _show_toast(msg: String) -> void:
 # -------------------------------------------------------------------------
 func _unhandled_input(event: InputEvent) -> void:
 	# 全画面切替（F11 / Alt+Enter）はタイトル画面・モーダル表示中を含め常に受け付ける（PCのみ）
-	if event is InputEventKey and event.pressed and not event.echo:
-		var is_f11 := (event.keycode == KEY_F11)
-		var is_alt_enter := (event.alt_pressed and (event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER))
-		if (is_f11 or is_alt_enter) and AppState.is_desktop_window_manageable():
-			var next_mode := AppState.toggle_fullscreen()
-			var label := str(AppState.WINDOW_MODE_LABELS.get(next_mode, next_mode))
-			_show_toast("%sに切り替えました" % label)
-			get_viewport().set_input_as_handled()
-			return
+	if event is InputEventKey:
+		var key_event: InputEventKey = event
+		if key_event.pressed and not key_event.echo:
+			var is_f11: bool = (key_event.keycode == KEY_F11)
+			var is_alt_enter: bool = (key_event.alt_pressed and (key_event.keycode == KEY_ENTER or key_event.keycode == KEY_KP_ENTER))
+			if (is_f11 or is_alt_enter) and AppState.is_desktop_window_manageable():
+				var next_mode: String = AppState.toggle_fullscreen()
+				var label: String = str(AppState.WINDOW_MODE_LABELS.get(next_mode, next_mode))
+				_show_toast("%sに切り替えました" % label)
+				get_viewport().set_input_as_handled()
+				return
 
 	if _in_title:
 		if event is InputEventKey and event.pressed and (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER):
