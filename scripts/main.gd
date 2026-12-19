@@ -1072,12 +1072,12 @@ func _on_play_pause_pressed() -> void:
 
 
 func _on_next_pressed() -> void:
-	AudioManager.play_sfx("page_turn")
+	AudioManager.play_sfx("page_turn", 1.0, 0.02)
 	AppState.next_poem()
 
 
 func _on_prev_pressed() -> void:
-	AudioManager.play_sfx("page_turn")
+	AudioManager.play_sfx("page_turn", 1.0, 0.02)
 	AppState.prev_poem()
 
 
@@ -1139,7 +1139,7 @@ func _on_recital_progress(ratio: float, _phase: String) -> void:
 func _on_recital_finished() -> void:
 	_progress_bar.value = 1.0
 	if bool(AppState.settings.get("auto_advance", true)) and not _in_title and not _modals.visible:
-		AudioManager.play_sfx("page_turn")
+		AudioManager.play_sfx("page_turn", 0.65, 0.02)
 		AppState.next_poem()
 	else:
 		_phase_lbl.text = "朗読完了"

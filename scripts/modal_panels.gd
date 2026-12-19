@@ -289,7 +289,7 @@ func open_bgm() -> void:
 	_hide_all_modals()
 	_refresh_bgm_buttons()
 	_bgm_vol_slider.value = float(AppState.settings.get("bgm_volume", 0.5))
-	_sfx_vol_slider.value = float(AppState.settings.get("sfx_volume", 0.5))
+	_sfx_vol_slider.value = float(AppState.settings.get("sfx_volume", 0.2))
 	_bgm_mute_btn.text = "BGMミュート解除" if AudioManager.bgm_muted else "BGMを一時ミュート"
 	_bgm_modal.visible = true
 	visible = true
@@ -695,7 +695,7 @@ func _refresh_filter_list() -> void:
 		btn.text = "%s[%s] %s  — %s（%s）" % [star, t_lbl, preview, str(item.get("author", "")), str(item.get("season", ""))]
 		var idx := i
 		btn.pressed.connect(func() -> void:
-			AudioManager.play_sfx("page_turn")
+			AudioManager.play_sfx("page_turn", 1.0, 0.02)
 			poem_picked_from_list.emit(idx)
 			close_all()
 		)

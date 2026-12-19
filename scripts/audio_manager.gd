@@ -34,7 +34,7 @@ var _sfx_cache: Dictionary = {}
 
 var current_bgm_index: int = 0
 var bgm_volume: float = 0.5
-var sfx_volume: float = 0.5
+var sfx_volume: float = 0.2
 var bgm_muted: bool = false
 var _audio_unlocked: bool = false
 var _fade_tween: Tween
@@ -72,7 +72,7 @@ func _ready() -> void:
 		return
 	current_bgm_index = int(AppState.settings.get("bgm_index", 0))
 	bgm_volume = float(AppState.settings.get("bgm_volume", 0.5))
-	sfx_volume = float(AppState.settings.get("sfx_volume", 0.5))
+	sfx_volume = float(AppState.settings.get("sfx_volume", 0.2))
 	AppState.settings_changed.connect(_on_settings_changed)
 	play_bgm(current_bgm_index, 1.5)
 
@@ -89,7 +89,7 @@ func _input(event: InputEvent) -> void:
 
 func _on_settings_changed() -> void:
 	var new_vol := float(AppState.settings.get("bgm_volume", 0.5))
-	var new_sfx := float(AppState.settings.get("sfx_volume", 0.5))
+	var new_sfx := float(AppState.settings.get("sfx_volume", 0.2))
 	var new_idx := int(AppState.settings.get("bgm_index", 0))
 	bgm_volume = new_vol
 	sfx_volume = new_sfx
@@ -190,12 +190,17 @@ func _linear_to_db_clamped(v: float) -> float:
 	return linear_to_db(v * 0.72)
 
 
-func play_sfx(key: String) -> void:
-	if sfx_volume <= 0.01 or not _sfx_cache.has(key):
+func play_sfx(key: String, volume_scale: float = 1.0, pitch_jitter: float = 0.0) -> void:
+	var effective_vol := sfx_volume * clampf(volume_scale, 0.0, 2.0)
+	if effective_vol <= 0.01 or not _sfx_cache.has(key):
 		return
 	var stream: AudioStream = _sfx_cache[key]
 	if stream == null:
 		return
 	_sfx_player.stream = stream
-	_sfx_player.volume_db = linear_to_db(sfx_volume * 0.65)
+	_sfx_player.volume_db = linear_to_db(effective_vol * 0.65)
+	if pitch_jitter > 0.0:
+		_sfx_player.pitch_scale = randf_range(1.0 - pitch_jitter, 1.0 + pitch_jitter)
+	else:
+		_sfx_player.pitch_scale = 1.0
 	_sfx_player.play()
