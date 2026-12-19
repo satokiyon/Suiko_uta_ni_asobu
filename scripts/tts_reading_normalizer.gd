@@ -1294,13 +1294,39 @@ static func build_recital_segments(raw_text: String, poem_type: String, lang_cod
 	return segments
 
 
-## Format segmented poem text with genre-specific pacing instructions for
-## single-request generative TTS engines (e.g. Gemini TTS).
-static func format_for_gemini_tts(segments: Array, poem_type: String, lang_code: String, phase: String = "poem") -> String:
+## Gemini TTS 向けの語り口指示（日本語・中国語）を返す。
+static func _get_gemini_style_instruction(style_id: String, lang_code: String) -> String:
+	if lang_code == "zh-CN":
+		match style_id:
+			"whisper":
+				return "用深夜轻声细语般的温柔耳语声，轻柔舒缓地"
+			"gentle":
+				return "用温暖柔和、亲切舒缓的声音"
+			"dignified":
+				return "用庄重典雅、浑厚大气的吟诵声"
+			"storyteller":
+				return "如说书人般饱含深情、留有余韵地"
+			_:
+				return "沉稳而富有韵味地"
+	match style_id:
+		"whisper":
+			return "夜更けに耳元で語りかけるような、息遣いの柔らかい静かなささやき声で"
+		"gentle":
+			return "温かく包み込むような優しい声で、穏やかに"
+		"dignified":
+			return "格調高く重厚な声で、威厳と深い響きを込めて"
+		"storyteller":
+			return "詩歌の情景を味わう語り部のように、深い余韻を残しながらしみじみと"
+		_:
+			return "ゆったりと落ち着いた声で情緒豊かに"
+
+
+## Gemini TTS（Interactions API）向けに、句読点・改行を整えた純粋な読み上げ本文のみを返す。
+static func build_gemini_tts_body(segments: Array, poem_type: String, lang_code: String, phase: String = "poem") -> String:
 	if segments.is_empty():
 		return ""
 	if phase != "poem":
-		return "ゆったりと落ち着いた声で現代語訳を朗読してください：\n" + str(segments[0].get("text", ""))
+		return str(segments[0].get("text", "")).strip_edges()
 
 	var lines := PackedStringArray()
 	for i in range(segments.size()):
@@ -1317,13 +1343,40 @@ static func format_for_gemini_tts(segments: Array, poem_type: String, lang_code:
 		else:
 			lines.append(txt + ("。" if lang_code == "zh-CN" else ""))
 
-	var joined := "\n".join(lines)
+	return "\n".join(lines)
+
+
+## Gemini TTS（Interactions API の speech_metadata.style）向けの発話スタイル指示を返す。
+static func build_gemini_tts_style(poem_type: String, lang_code: String, phase: String = "poem", style_id: String = "calm") -> String:
+	var style_hint := _get_gemini_style_instruction(style_id, lang_code)
+	if phase != "poem":
+		return "%s現代語訳を朗読する" % style_hint
 	if poem_type == "kanshi":
 		if lang_code == "zh-CN":
-			return "请以古诗朗诵的节奏，按五言或七言逐句停顿、沉稳而富有韵味地朗诵：\n" + joined
-		return "漢詩の書き下し文です。五言・七言の各句ごとに一呼吸おいて、格調高くゆったりと朗読してください：\n" + joined
+			return "使用普通话，以古诗朗诵的节奏逐句停顿，%s朗诵" % style_hint
+		return "漢詩の書き下し文として各句ごとに一呼吸おいて、%s朗読する" % style_hint
 	if poem_type == "waka":
-		return "和歌です。五・七・五・七・七の各句の間で間（ま）をとり、上の句と下の句の間はやや長めに一呼吸おいて、ゆったりと情緒豊かに朗読してください：\n" + joined
+		return "和歌として五・七・五・七・七の各句で間をとり、上の句と下の句の間はやや長めに一呼吸おいて、%s朗読する" % style_hint
 	if poem_type == "haiku" or poem_type == "senryu":
-		return "五・七・五の各句の間で一呼吸おいて、ゆったりと情緒豊かに朗読してください：\n" + joined
-	return "ゆったりと情緒豊かに詩を朗読してください：\n" + joined
+		return "五・七・五の各句の間で一呼吸おいて、%s朗読する" % style_hint
+	return "%s詩を朗読する" % style_hint
+
+
+## Format segmented poem text with genre-specific pacing instructions for
+## single-request generative TTS engines (e.g. legacy Gemini 2.5 TTS).
+static func format_for_gemini_tts(segments: Array, poem_type: String, lang_code: String, phase: String = "poem", style_id: String = "calm") -> String:
+	var body := build_gemini_tts_body(segments, poem_type, lang_code, phase)
+	if body.is_empty():
+		return ""
+	var style_hint := _get_gemini_style_instruction(style_id, lang_code)
+	if phase != "poem":
+		return "%s現代語訳を朗読してください：\n%s" % [style_hint, body]
+	if poem_type == "kanshi":
+		if lang_code == "zh-CN":
+			return "请用普通话%s朗读以下古诗：\n%s" % [style_hint, body]
+		return "漢詩の書き下し文です。五言・七言の各句ごとに一呼吸おいて、%s朗読してください：\n%s" % [style_hint, body]
+	if poem_type == "waka":
+		return "和歌です。五・七・五・七・七の各句の間で間（ま）をとり、上の句と下の句の間はやや長めに一呼吸おいて、%s朗読してください：\n%s" % [style_hint, body]
+	if poem_type == "haiku" or poem_type == "senryu":
+		return "五・七・五の各句の間で一呼吸おいて、%s朗読してください：\n%s" % [style_hint, body]
+	return "%s詩を朗読してください：\n%s" % [style_hint, body]

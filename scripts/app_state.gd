@@ -49,6 +49,34 @@ const POEM_FONT_OPTIONS := [
 	{"id": "zhuque_fangsong", "label": "朱雀仿宋（古典仿宋）"},
 ]
 
+const GEMINI_VOICE_OPTIONS := [
+	{"id": "Kore", "label": "女性：Kore（落ち着いた凛とした声・標準）"},
+	{"id": "Vindemiatrix", "label": "女性：Vindemiatrix（優しく穏やかな声）"},
+	{"id": "Achernar", "label": "女性：Achernar（柔らかく繊細な声・ささやき向き）"},
+	{"id": "Sulafat", "label": "女性：Sulafat（温かみのある包み込む声）"},
+	{"id": "Despina", "label": "女性：Despina（滑らかで透明感のある声）"},
+	{"id": "Charon", "label": "男性：Charon（落ち着いた知的な声）"},
+	{"id": "Enceladus", "label": "男性：Enceladus（息遣いの柔らかい声・ささやき向き）"},
+	{"id": "Orus", "label": "男性：Orus（重厚で格調高い声・漢詩向き）"},
+	{"id": "Algenib", "label": "男性：Algenib（渋みのある低音・老成した響き）"},
+	{"id": "Algieba", "label": "男性：Algieba（滑らかで穏やかな声）"},
+]
+
+const GEMINI_STYLE_OPTIONS := [
+	{"id": "calm", "label": "落ち着いた朗読（標準）"},
+	{"id": "whisper", "label": "ささやき声（夜更け・入眠向け）"},
+	{"id": "gentle", "label": "温かく優しい語りかけ"},
+	{"id": "dignified", "label": "格調高く重厚な吟詠（漢詩・古典向き）"},
+	{"id": "storyteller", "label": "余韻を味わう語り部風"},
+]
+
+const GEMINI_LLM_MODEL_OPTIONS := [
+	{"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen（高速・無料枠あり・標準）"},
+	{"id": "gemini-4-neon", "label": "Gemini 4 Neon（高性能バランス・有料枠）"},
+	{"id": "gemini-4-argon", "label": "Gemini 4 Argon（思考強化・有料枠）"},
+	{"id": "gemini-4-carbon", "label": "Gemini 4 Carbon（最高推論・有料枠）"},
+]
+
 const FONT_DEFAULTS_VERSION := 2
 
 const DEFAULT_SETTINGS := {
@@ -83,6 +111,9 @@ const DEFAULT_SETTINGS := {
 	"aivis_url": "http://127.0.0.1:10101",
 	"aivis_speaker": 888753760,
 	"gemini_api_key": "",
+	"gemini_voice": "Kore",
+	"gemini_style": "calm",
+	"gemini_llm_model": "gemini-4-hydrogen",
 	"bgm_index": 0,
 	"bgm_volume": 0.5,
 	"sfx_volume": 0.5,
@@ -203,6 +234,9 @@ func _hydrate_from_storage() -> void:
 	if saved_font_ver < FONT_DEFAULTS_VERSION:
 		settings["kanshi_font"] = UITheme.DEFAULT_KANSHI_FONT_ID
 		settings["font_defaults_version"] = FONT_DEFAULTS_VERSION
+	settings["gemini_voice"] = get_gemini_voice()
+	settings["gemini_style"] = get_gemini_style()
+	settings["gemini_llm_model"] = get_gemini_llm_model()
 	# 再起動時は API キーが空のため、毎回生成モードが保存されていた場合は「AI創作のみ」へフォールバックする
 	if bool(settings.get("ai_realtime_every", false)) and not has_gemini_api_key():
 		settings["ai_realtime_every"] = false
@@ -240,6 +274,42 @@ func get_poem_font_id() -> String:
 func get_kanshi_font_id() -> String:
 	var f_id := UITheme.normalize_poem_font_id(str(settings.get("kanshi_font", UITheme.DEFAULT_KANSHI_FONT_ID)), UITheme.DEFAULT_KANSHI_FONT_ID)
 	return f_id if is_valid_poem_font(f_id) else UITheme.DEFAULT_KANSHI_FONT_ID
+
+
+func is_valid_gemini_voice(voice_id: String) -> bool:
+	for opt in GEMINI_VOICE_OPTIONS:
+		if str(opt.get("id", "")) == voice_id:
+			return true
+	return false
+
+
+func get_gemini_voice() -> String:
+	var v_id := str(settings.get("gemini_voice", "Kore")).strip_edges()
+	return v_id if is_valid_gemini_voice(v_id) else "Kore"
+
+
+func is_valid_gemini_style(style_id: String) -> bool:
+	for opt in GEMINI_STYLE_OPTIONS:
+		if str(opt.get("id", "")) == style_id:
+			return true
+	return false
+
+
+func get_gemini_style() -> String:
+	var s_id := str(settings.get("gemini_style", "calm")).strip_edges()
+	return s_id if is_valid_gemini_style(s_id) else "calm"
+
+
+func is_valid_gemini_llm_model(model_id: String) -> bool:
+	for opt in GEMINI_LLM_MODEL_OPTIONS:
+		if str(opt.get("id", "")) == model_id:
+			return true
+	return false
+
+
+func get_gemini_llm_model() -> String:
+	var m_id := str(settings.get("gemini_llm_model", "gemini-4-hydrogen")).strip_edges()
+	return m_id if is_valid_gemini_llm_model(m_id) else "gemini-4-hydrogen"
 
 
 func is_all_filter_value(val: String) -> bool:
@@ -1060,6 +1130,30 @@ func get_mode_badge_text() -> String:
 	elif active_count >= 2:
 		return "【%s・%s｜AND】" % [m_lbl, t_lbl]
 	return "【%s・%s】" % [m_lbl, t_lbl]
+
+
+func peek_next_poem() -> Dictionary:
+	if is_ai_realtime_every_enabled():
+		if has_next_realtime_history():
+			var rt_next: Variant = ai_realtime_history[ai_realtime_index + 1]
+			return rt_next if rt_next is Dictionary else {}
+		return {}
+	if filtered_poems.size() <= 1:
+		return {}
+	if is_shuffle_enabled():
+		_ensure_shuffle_deck()
+		if _shuffle_history_pos >= 0 and _shuffle_history_pos < _shuffle_history.size() - 1:
+			var h_idx := clampi(_shuffle_history[_shuffle_history_pos + 1], 0, filtered_poems.size() - 1)
+			var h_item: Variant = filtered_poems[h_idx]
+			return h_item if h_item is Dictionary else {}
+		if _shuffle_pos + 1 < _shuffle_order.size():
+			var s_idx := clampi(_shuffle_order[_shuffle_pos + 1], 0, filtered_poems.size() - 1)
+			var s_item: Variant = filtered_poems[s_idx]
+			return s_item if s_item is Dictionary else {}
+		return {}
+	var next_idx := (current_index + 1) % filtered_poems.size()
+	var item: Variant = filtered_poems[next_idx]
+	return item if item is Dictionary else {}
 
 
 func next_poem() -> Dictionary:

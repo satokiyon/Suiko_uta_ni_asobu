@@ -56,9 +56,10 @@ var _use_single_shot_audio: bool = false
 var _voice_player: AudioStreamPlayer
 var _http_tts: HTTPRequest
 var _http_prefetch: HTTPRequest
+var _http_gemini_prefetch: HTTPRequest
 var _http_aivis_init: HTTPRequest
 var _http_llm: HTTPRequest
-var _aivis_stage: int = 0 # 0=idle, 1=audio_query, 2=synthesis, 3=gemini_tts
+var _aivis_stage: int = 0 # 0=idle, 1=audio_query, 2=synthesis, 3=gemini_38_tts, 4=gemini_25_tts_fallback
 
 # AivisSpeech の次句先読みキャッシュ・事前初期化状態
 var _aivis_prefetch_cache: Dictionary = {} # seg_index(int) -> AudioStreamWAV
@@ -68,6 +69,21 @@ var _prefetch_stage: int = 0 # 0=idle, 1=audio_query, 2=synthesis
 var _waiting_for_prefetch_index: int = -1
 var _aivis_last_warmup_key: String = ""
 var _aivis_warmup_in_flight_key: String = ""
+
+# Gemini TTS のバックグラウンド音声先読みキャッシュ（最大 6 件の LRU）
+const GEMINI_AUDIO_CACHE_MAX := 6
+var _gemini_audio_cache: Dictionary = {} # cache_key(String) -> AudioStreamWAV
+var _gemini_cache_order: Array[String] = []
+var _gemini_prefetch_token: int = 0
+var _gemini_prefetch_in_flight_key: String = ""
+var _gemini_prefetch_stage: int = 0 # 0=idle, 3=gemini_38_tts, 4=gemini_25_tts_fallback
+var _waiting_for_gemini_prefetch_key: String = ""
+var _gemini_current_cache_key: String = ""
+
+# AI毎回生成モードのバックグラウンド詩先読み状態
+var _llm_is_prefetch: bool = false
+var _prefetched_realtime_poem: Dictionary = {}
+var _prefetch_condition_key: String = ""
 
 # Keep JS callback references alive across async Web Speech events
 var _web_onend_cb: Variant = null
@@ -92,6 +108,12 @@ func _ready() -> void:
 	_http_prefetch.request_completed.connect(_on_prefetch_http_completed)
 	add_child(_http_prefetch)
 
+	_http_gemini_prefetch = HTTPRequest.new()
+	_http_gemini_prefetch.name = "GeminiTTSPrefetchHTTPRequest"
+	_http_gemini_prefetch.timeout = 60.0
+	_http_gemini_prefetch.request_completed.connect(_on_gemini_prefetch_http_completed)
+	add_child(_http_gemini_prefetch)
+
 	_http_aivis_init = HTTPRequest.new()
 	_http_aivis_init.name = "AivisInitHTTPRequest"
 	_http_aivis_init.timeout = 45.0
@@ -100,7 +122,8 @@ func _ready() -> void:
 
 	_http_llm = HTTPRequest.new()
 	_http_llm.name = "LLMHTTPRequest"
-	_http_llm.timeout = 12.0
+	# Gemini 4 のデフォルト思考推論（Carbon / Argon 含む）にも余裕を持たせるため 60 秒を確保する
+	_http_llm.timeout = 60.0
 	_http_llm.request_completed.connect(_on_llm_http_completed)
 	add_child(_http_llm)
 
@@ -206,13 +229,17 @@ func start_recital(poem: Dictionary) -> void:
 	_fallback_to_default = false
 
 	var ptype := str(poem.get("type", ""))
+	var engine := str(AppState.settings.get("tts_engine", "default"))
 	var kanshi_lang := str(AppState.settings.get("kanshi_lang", "ja"))
 	var ja_text := str(poem.get("text", "")).strip_edges()
 	var zh_text := str(poem.get("chinese", "")).strip_edges()
 	if zh_text.is_empty():
 		zh_text = str(poem.get("original", "")).strip_edges()
 
-	if ptype == "kanshi" and kanshi_lang == "zh_ja" and not zh_text.is_empty() and not ja_text.is_empty():
+	if ptype == "kanshi" and kanshi_lang == "zh_ja" and engine == "aivis" and not ja_text.is_empty():
+		# AivisSpeech は日本語専用のため、「中国語 → 日本語書き下し文」の中国語フェーズをスキップする
+		_start_phase("poem", ja_text, "ja-JP")
+	elif ptype == "kanshi" and kanshi_lang == "zh_ja" and not zh_text.is_empty() and not ja_text.is_empty():
 		var rate := clampf(float(AppState.settings.get("speech_rate", 0.85)), 0.5, 1.5)
 		var pause_between := 1.05 * clampf(0.85 / rate, 0.75, 1.30)
 		_phase_queue.append({
@@ -363,7 +390,19 @@ func _complete_current_phase() -> void:
 	if current_phase != "meaning" and bool(AppState.settings.get("read_meaning_tts", false)):
 		var meaning := str(_current_poem.get("meaning", "")).strip_edges()
 		if not meaning.is_empty():
-			_start_phase("meaning", meaning, "ja-JP")
+			# 詩の朗読後、現代語訳を始める前に余韻設定時間の半分の間を確保する
+			var meaning_pause := clampf(float(AppState.settings.get("poem_interval", 7.0)), 2.0, 20.0) * 0.5
+			_seg_state = SegState.IDLE
+			_use_single_shot_audio = false
+			_in_inter_phase_pause = true
+			_inter_phase_timer = meaning_pause
+			_pending_next_phase = {
+				"phase": "meaning",
+				"raw_text": meaning,
+				"lang_code": "ja-JP",
+			}
+			current_phase = "afterglow"
+			recital_started.emit("afterglow")
 			return
 	# Serene afterglow pause (余韻) before advancing to the next poem
 	_seg_state = SegState.IDLE
@@ -434,6 +473,8 @@ func stop_recital() -> void:
 	_resume_needs_retrigger = false
 	_use_single_shot_audio = false
 	_aivis_stage = 0
+	_waiting_for_gemini_prefetch_key = ""
+	_gemini_current_cache_key = ""
 	if _voice_player != null:
 		_voice_player.stop()
 		_voice_player.stream_paused = false
@@ -681,7 +722,7 @@ func _apply_aivis_speed_scale(query_body: PackedByteArray) -> String:
 
 
 func _format_tts_http_error(stage: int, result: int, response_code: int, body: PackedByteArray) -> String:
-	var is_gemini := (stage == 3)
+	var is_gemini := (stage == 3 or stage == 4)
 	var eng_label := "Gemini TTS" if is_gemini else "AivisSpeech"
 	var body_preview := body.get_string_from_utf8().strip_edges().left(240)
 	push_warning("[TTSManager] %s HTTP失敗: stage=%d result=%d code=%d body=%s" % [eng_label, stage, result, response_code, body_preview])
@@ -701,20 +742,313 @@ func _format_tts_http_error(stage: int, result: int, response_code: int, body: P
 	return "%s応答エラー（HTTP %d・デフォルトTTSを使用）" % [eng_label, response_code]
 
 
+func _build_gemini_cache_key(voice_name: String, style_id: String, lang_code: String, phase: String, body_text: String) -> String:
+	return "%s|%s|%s|%s|%s" % [voice_name, style_id, lang_code, phase, body_text]
+
+
+func _put_gemini_cache(cache_key: String, wav: AudioStreamWAV) -> void:
+	if cache_key.is_empty() or wav == null:
+		return
+	_gemini_audio_cache[cache_key] = wav
+	var existing_idx := _gemini_cache_order.find(cache_key)
+	if existing_idx >= 0:
+		_gemini_cache_order.remove_at(existing_idx)
+	_gemini_cache_order.append(cache_key)
+	while _gemini_cache_order.size() > GEMINI_AUDIO_CACHE_MAX:
+		var oldest: String = _gemini_cache_order.pop_front()
+		_gemini_audio_cache.erase(oldest)
+
+
+func cancel_gemini_prefetch() -> void:
+	_gemini_prefetch_token += 1
+	_gemini_prefetch_in_flight_key = ""
+	_gemini_prefetch_stage = 0
+	_waiting_for_gemini_prefetch_key = ""
+	if _http_gemini_prefetch != null:
+		_http_gemini_prefetch.cancel_request()
+
+
+func _play_gemini_wav(wav: AudioStreamWAV) -> void:
+	_voice_player.stream = wav
+	_voice_player.play()
+	_seg_state = SegState.SPEAKING
+	_phase_elapsed = 0.0
+	_phase_duration = maxf(3.0, wav.get_length() + 0.6)
+	# 現在フェーズの再生が始まったタイミングで、次フェーズまたは次の詩の音声を裏で先取りする
+	_schedule_next_gemini_prefetch()
+
+
 func _start_gemini_single_shot(api_key: String) -> void:
 	var ptype := str(_current_poem.get("type", ""))
 	var norm_phase := "meaning" if current_phase == "meaning" else "poem"
-	var prompt_text := ReadingNormalizer.format_for_gemini_tts(_segments, ptype, _current_lang_code, norm_phase)
+	var voice_name := AppState.get_gemini_voice()
+	var style_id := AppState.get_gemini_style()
+	var body_text := ReadingNormalizer.build_gemini_tts_body(_segments, ptype, _current_lang_code, norm_phase)
+	var style_text := ReadingNormalizer.build_gemini_tts_style(ptype, _current_lang_code, norm_phase, style_id)
+	var cache_key := _build_gemini_cache_key(voice_name, style_id, _current_lang_code, norm_phase, body_text)
+	_gemini_current_cache_key = cache_key
+
+	# 1. 先読みキャッシュにヒットすれば待ち時間 0 秒で即再生
+	if _gemini_audio_cache.has(cache_key):
+		var cached_wav: AudioStreamWAV = _gemini_audio_cache[cache_key]
+		if cached_wav != null:
+			_play_gemini_wav(cached_wav)
+			return
+
+	# 2. ちょうど同じキーがバックグラウンド先読み中なら二重送信せず完了を待つ
+	if _gemini_prefetch_stage > 0 and _gemini_prefetch_in_flight_key == cache_key:
+		_seg_state = SegState.WAITING_HTTP
+		_waiting_for_gemini_prefetch_key = cache_key
+		return
+
 	_aivis_stage = 3
 	_seg_state = SegState.WAITING_HTTP
 	_http_request_token = _recital_token
-	_http_tts.timeout = 30.0
+	# 長めの詩や現代語訳・混雑時にもタイムアウトしにくいよう 60 秒を確保する
+	_http_tts.timeout = 60.0
+	var url := "https://generativelanguage.googleapis.com/v1beta/interactions"
+	var body := JSON.stringify({
+		"model": "gemini-3.8-flash-tts",
+		"input": [{
+			"type": "user_input",
+			"content": [{
+				"type": "text",
+				"text": body_text,
+				"annotations": [{
+					"type": "speech_metadata",
+					"style": style_text,
+				}],
+			}],
+		}],
+		"response_format": {
+			"type": "audio",
+			"mime_type": "audio/wav",
+			"sample_rate": 24000,
+		},
+		"generation_config": {
+			"speech_config": [
+				{"voice": voice_name},
+			],
+		},
+	})
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"x-goog-api-key: %s" % api_key,
+		"Api-Revision: 2026-05-20",
+	])
+	var err := _http_tts.request(url, headers, HTTPClient.METHOD_POST, body)
+	if err != OK:
+		_start_gemini_legacy_fallback(api_key)
+
+
+## 現在の朗読再生中に、次フェーズ（書き下し文 / 現代語訳）または次の詩の Gemini TTS 音声を裏で先取りする
+func _schedule_next_gemini_prefetch() -> void:
+	if str(AppState.settings.get("tts_engine", "default")) != "gemini":
+		return
+	var api_key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
+	if api_key.is_empty():
+		return
+
+	# 1. 同一詩内の次フェーズ（例：漢詩 zh_ja の書き下し文）
+	if not _phase_queue.is_empty():
+		var next_entry: Dictionary = _phase_queue[0]
+		var ptype := str(_current_poem.get("type", ""))
+		var next_phase := str(next_entry.get("phase", "poem"))
+		var norm_phase := "meaning" if next_phase == "meaning" else "poem"
+		var raw_txt := str(next_entry.get("raw_text", ""))
+		var lang_code := str(next_entry.get("lang_code", "ja-JP"))
+		_prefetch_gemini_for_raw(raw_txt, ptype, lang_code, norm_phase)
+		return
+
+	# 2. 同一詩内の現代語訳読み上げが ON の場合
+	if current_phase != "meaning" and bool(AppState.settings.get("read_meaning_tts", false)):
+		var meaning := str(_current_poem.get("meaning", "")).strip_edges()
+		if not meaning.is_empty():
+			_prefetch_gemini_for_raw(meaning, str(_current_poem.get("type", "")), "ja-JP", "meaning")
+			return
+
+	# 3. 次の詩（通常・シャッフル時の次詩、または AI 毎回生成の先読み済み詩）
+	var next_poem := AppState.peek_next_poem()
+	if next_poem.is_empty() and AppState.is_ai_realtime_every_enabled() and not _prefetched_realtime_poem.is_empty():
+		next_poem = _prefetched_realtime_poem
+	if not next_poem.is_empty():
+		prefetch_gemini_for_poem(next_poem)
+
+
+## 指定した詩の最初の朗読フェーズの Gemini TTS 音声をバックグラウンドで先取りする
+func prefetch_gemini_for_poem(poem: Dictionary) -> void:
+	if poem.is_empty():
+		return
+	if str(AppState.settings.get("tts_engine", "default")) != "gemini":
+		return
+	var ptype := str(poem.get("type", ""))
+	var kanshi_lang := str(AppState.settings.get("kanshi_lang", "ja"))
+	var ja_text := str(poem.get("text", "")).strip_edges()
+	var zh_text := str(poem.get("chinese", "")).strip_edges()
+	if zh_text.is_empty():
+		zh_text = str(poem.get("original", "")).strip_edges()
+
+	if ptype == "kanshi" and (kanshi_lang == "zh" or kanshi_lang == "zh_ja") and not zh_text.is_empty():
+		_prefetch_gemini_for_raw(zh_text, ptype, "zh-CN", "poem")
+	elif not ja_text.is_empty():
+		_prefetch_gemini_for_raw(ja_text, ptype, "ja-JP", "poem")
+
+
+func _prefetch_gemini_for_raw(raw_text: String, ptype: String, lang_code: String, norm_phase: String) -> void:
+	if _http_gemini_prefetch == null:
+		return
+	var api_key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
+	if api_key.is_empty():
+		return
+	var segs := ReadingNormalizer.build_recital_segments(raw_text, ptype, lang_code, norm_phase)
+	if segs.is_empty():
+		return
+	var voice_name := AppState.get_gemini_voice()
+	var style_id := AppState.get_gemini_style()
+	var body_text := ReadingNormalizer.build_gemini_tts_body(segs, ptype, lang_code, norm_phase)
+	if body_text.is_empty():
+		return
+	var cache_key := _build_gemini_cache_key(voice_name, style_id, lang_code, norm_phase, body_text)
+	if _gemini_audio_cache.has(cache_key):
+		return
+	if _gemini_prefetch_stage > 0 and _gemini_prefetch_in_flight_key == cache_key:
+		return
+	# 再生側が別の先読み完了を待機している間は上書きしない
+	if not _waiting_for_gemini_prefetch_key.is_empty() and _gemini_prefetch_stage > 0:
+		return
+
+	var style_text := ReadingNormalizer.build_gemini_tts_style(ptype, lang_code, norm_phase, style_id)
+	_gemini_prefetch_token += 1
+	var req_token := _gemini_prefetch_token
+	_gemini_prefetch_in_flight_key = cache_key
+	_gemini_prefetch_stage = 3
+	_http_gemini_prefetch.cancel_request()
+	_http_gemini_prefetch.timeout = 60.0
+	_http_gemini_prefetch.set_meta("pre_token", req_token)
+	_http_gemini_prefetch.set_meta("pre_key", cache_key)
+	_http_gemini_prefetch.set_meta("pre_body", body_text)
+	_http_gemini_prefetch.set_meta("pre_voice", voice_name)
+
+	var url := "https://generativelanguage.googleapis.com/v1beta/interactions"
+	var body := JSON.stringify({
+		"model": "gemini-3.8-flash-tts",
+		"input": [{
+			"type": "user_input",
+			"content": [{
+				"type": "text",
+				"text": body_text,
+				"annotations": [{
+					"type": "speech_metadata",
+					"style": style_text,
+				}],
+			}],
+		}],
+		"response_format": {
+			"type": "audio",
+			"mime_type": "audio/wav",
+			"sample_rate": 24000,
+		},
+		"generation_config": {
+			"speech_config": [
+				{"voice": voice_name},
+			],
+		},
+	})
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"x-goog-api-key: %s" % api_key,
+		"Api-Revision: 2026-05-20",
+	])
+	var err := _http_gemini_prefetch.request(url, headers, HTTPClient.METHOD_POST, body)
+	if err != OK:
+		_gemini_prefetch_in_flight_key = ""
+		_gemini_prefetch_stage = 0
+
+
+func _start_gemini_prefetch_legacy_fallback(api_key: String, req_token: int, cache_key: String, body_text: String, voice_name: String) -> void:
+	_gemini_prefetch_in_flight_key = cache_key
+	_gemini_prefetch_stage = 4
+	_http_gemini_prefetch.timeout = 60.0
+	_http_gemini_prefetch.set_meta("pre_token", req_token)
+	_http_gemini_prefetch.set_meta("pre_key", cache_key)
+	_http_gemini_prefetch.set_meta("pre_body", body_text)
+	_http_gemini_prefetch.set_meta("pre_voice", voice_name)
 	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
 	var body := JSON.stringify({
-		"contents": [{"parts": [{"text": prompt_text}]}],
+		"contents": [{"parts": [{"text": body_text}]}],
 		"generationConfig": {
 			"responseModalities": ["AUDIO"],
-			"speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}}}
+			"speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}}
+		}
+	})
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"x-goog-api-key: %s" % api_key,
+	])
+	var err := _http_gemini_prefetch.request(url, headers, HTTPClient.METHOD_POST, body)
+	if err != OK:
+		_finish_gemini_prefetch_failure(cache_key)
+
+
+func _finish_gemini_prefetch_failure(cache_key: String) -> void:
+	_gemini_prefetch_in_flight_key = ""
+	_gemini_prefetch_stage = 0
+	if _waiting_for_gemini_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_HTTP:
+		_waiting_for_gemini_prefetch_key = ""
+		AppState.status_message.emit("Gemini TTS音声取得に失敗しました（デフォルトTTSを使用）")
+		_use_single_shot_audio = false
+		_fallback_to_default = true
+		_begin_current_segment()
+
+
+func _on_gemini_prefetch_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	var req_token := int(_http_gemini_prefetch.get_meta("pre_token", -1))
+	if req_token != _gemini_prefetch_token:
+		return
+	var finished_stage := _gemini_prefetch_stage
+	var cache_key := str(_http_gemini_prefetch.get_meta("pre_key", ""))
+	var body_text := str(_http_gemini_prefetch.get_meta("pre_body", ""))
+	var voice_name := str(_http_gemini_prefetch.get_meta("pre_voice", "Kore"))
+
+	if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300:
+		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if parsed is Dictionary:
+			var wav := _extract_gemini_audio(parsed)
+			if wav != null:
+				_gemini_prefetch_in_flight_key = ""
+				_gemini_prefetch_stage = 0
+				_put_gemini_cache(cache_key, wav)
+				if _waiting_for_gemini_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_HTTP:
+					_waiting_for_gemini_prefetch_key = ""
+					_play_gemini_wav(wav)
+				return
+
+	push_warning("[TTSManager] Gemini TTS先読み失敗: stage=%d result=%d code=%d" % [finished_stage, result, response_code])
+	if finished_stage == 3:
+		var api_key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
+		if not api_key.is_empty():
+			_start_gemini_prefetch_legacy_fallback(api_key, req_token, cache_key, body_text, voice_name)
+			return
+	_finish_gemini_prefetch_failure(cache_key)
+
+
+## Gemini 3.8 TTS が失敗した場合のフォールバック（gemini-2.5-flash-preview-tts を本文のみでシンプル送信）
+func _start_gemini_legacy_fallback(api_key: String) -> void:
+	var ptype := str(_current_poem.get("type", ""))
+	var norm_phase := "meaning" if current_phase == "meaning" else "poem"
+	var voice_name := AppState.get_gemini_voice()
+	# プレビュー版 2.5 TTS で指示文混在による OTHER 返却を避けるため、純粋な本文のみを渡す
+	var body_text := ReadingNormalizer.build_gemini_tts_body(_segments, ptype, _current_lang_code, norm_phase)
+	_aivis_stage = 4
+	_seg_state = SegState.WAITING_HTTP
+	_http_request_token = _recital_token
+	_http_tts.timeout = 60.0
+	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
+	var body := JSON.stringify({
+		"contents": [{"parts": [{"text": body_text}]}],
+		"generationConfig": {
+			"responseModalities": ["AUDIO"],
+			"speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}}
 		}
 	})
 	var headers := PackedStringArray([
@@ -737,6 +1071,13 @@ func _on_tts_http_completed(result: int, response_code: int, _headers: PackedStr
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
 		var was_stage := _aivis_stage
 		_aivis_stage = 0
+		if was_stage == 3:
+			var body_preview := body.get_string_from_utf8().strip_edges().left(240)
+			push_warning("[TTSManager] Gemini 3.8 TTS HTTP失敗 (2.5へフォールバック): result=%d code=%d body=%s" % [result, response_code, body_preview])
+			var key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
+			if not key.is_empty():
+				_start_gemini_legacy_fallback(key)
+				return
 		if was_stage > 0:
 			var msg := _format_tts_http_error(was_stage, result, response_code, body)
 			AppState.status_message.emit(msg)
@@ -773,32 +1114,97 @@ func _on_tts_http_completed(result: int, response_code: int, _headers: PackedStr
 			AppState.status_message.emit("AivisSpeech音声データの解析に失敗しました（デフォルトTTSを使用）")
 			_fallback_to_default = true
 			_begin_current_segment()
-	elif _aivis_stage == 3:
+	elif _aivis_stage == 3 or _aivis_stage == 4:
+		var finished_stage := _aivis_stage
 		_aivis_stage = 0
 		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
 		if parsed is Dictionary:
-			var cands: Variant = parsed.get("candidates", [])
-			if cands is Array and cands.size() > 0:
-				var parts: Variant = cands[0].get("content", {}).get("parts", [])
-				if parts is Array and parts.size() > 0:
-					var inline_data: Variant = parts[0].get("inlineData", {})
-					if inline_data is Dictionary and inline_data.has("data"):
-						var pcm := Marshalls.base64_to_raw(str(inline_data["data"]))
-						var wav := AudioStreamWAV.new()
-						wav.format = AudioStreamWAV.FORMAT_16_BITS
-						wav.mix_rate = 24000
-						wav.stereo = false
-						wav.data = pcm
-						_voice_player.stream = wav
-						_voice_player.play()
-						_seg_state = SegState.SPEAKING
-						_phase_elapsed = 0.0
-						_phase_duration = maxf(3.0, wav.get_length() + 0.6)
-						return
+			var wav := _extract_gemini_audio(parsed)
+			if wav != null:
+				if not _gemini_current_cache_key.is_empty():
+					_put_gemini_cache(_gemini_current_cache_key, wav)
+				_play_gemini_wav(wav)
+				return
+		var preview := body.get_string_from_utf8().strip_edges().left(300)
+		push_warning("[TTSManager] Gemini TTS応答解析失敗: stage=%d lang=%s body=%s" % [finished_stage, _current_lang_code, preview])
+		if finished_stage == 3:
+			var key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
+			if not key.is_empty():
+				_start_gemini_legacy_fallback(key)
+				return
 		AppState.status_message.emit("Gemini TTS応答解析失敗: デフォルトTTSを使用")
 		_use_single_shot_audio = false
 		_fallback_to_default = true
 		_begin_current_segment()
+
+
+## Interactions API（Gemini 3.8 TTS）および generateContent（Gemini 2.5 TTS）の双方から音声を抽出する
+func _extract_gemini_audio(parsed: Dictionary) -> AudioStreamWAV:
+	# 1. Interactions API: steps[].content[] の audio ブロック
+	var steps: Variant = parsed.get("steps", [])
+	if steps is Array:
+		for i in range(steps.size() - 1, -1, -1):
+			var step: Variant = steps[i]
+			if not (step is Dictionary):
+				continue
+			if str(step.get("type", "")) != "model_output":
+				continue
+			var content: Variant = step.get("content", [])
+			if content is Array:
+				for block in content:
+					if block is Dictionary and str(block.get("type", "")) == "audio" and block.has("data"):
+						var wav := _decode_gemini_audio_bytes(str(block["data"]))
+						if wav != null:
+							return wav
+
+	# 2. Interactions API 直接 output_audio フィールド
+	var out_audio: Variant = parsed.get("output_audio")
+	if out_audio is Dictionary and out_audio.has("data"):
+		var wav := _decode_gemini_audio_bytes(str(out_audio["data"]))
+		if wav != null:
+			return wav
+
+	# 3. generateContent API: 全 candidates / 全 parts を走査して inlineData / inline_data を探索
+	var cands: Variant = parsed.get("candidates", [])
+	if cands is Array:
+		for cand in cands:
+			if not (cand is Dictionary):
+				continue
+			var content_obj: Variant = cand.get("content", {})
+			if not (content_obj is Dictionary):
+				continue
+			var parts: Variant = content_obj.get("parts", [])
+			if not (parts is Array):
+				continue
+			for part in parts:
+				if not (part is Dictionary):
+					continue
+				var inline_data: Variant = part.get("inlineData", part.get("inline_data", {}))
+				if inline_data is Dictionary and inline_data.has("data"):
+					var wav := _decode_gemini_audio_bytes(str(inline_data["data"]))
+					if wav != null:
+						return wav
+
+	return null
+
+
+func _decode_gemini_audio_bytes(b64_data: String) -> AudioStreamWAV:
+	var trimmed := b64_data.strip_edges()
+	if trimmed.is_empty():
+		return null
+	var raw := Marshalls.base64_to_raw(trimmed)
+	if raw.is_empty():
+		return null
+	# RIFF/WAVE コンテナ付き（Gemini 3.8 TTS の unary デフォルト等）は WAV パーサーで読み込む
+	if raw.size() >= 44 and raw.slice(0, 4).get_string_from_ascii() == "RIFF" and raw.slice(8, 12).get_string_from_ascii() == "WAVE":
+		return _parse_wav_bytes(raw)
+	# ヘッダなし raw PCM（24kHz / 16bit / mono）
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = 24000
+	wav.stereo = false
+	wav.data = raw
+	return wav
 
 
 func _parse_wav_bytes(bytes: PackedByteArray) -> AudioStreamWAV:
@@ -960,19 +1366,59 @@ const REALTIME_STYLE_PRESETS := [
 func cancel_realtime_poem_request() -> void:
 	_llm_request_token += 1
 	is_generating_realtime_poem = false
+	_llm_is_prefetch = false
 	if _http_llm != null:
 		_http_llm.cancel_request()
 
 
-func request_realtime_poem(ptype: String = "haiku", season: String = "秋", for_every_mode: bool = false) -> void:
+func has_prefetched_realtime_poem() -> bool:
+	return not _prefetched_realtime_poem.is_empty()
+
+
+func is_prefetching_realtime_poem() -> bool:
+	return is_generating_realtime_poem and _llm_is_prefetch
+
+
+func get_prefetch_condition_key() -> String:
+	return _prefetch_condition_key
+
+
+func clear_prefetched_realtime_poem(cancel_if_prefetching: bool = true) -> void:
+	_prefetched_realtime_poem = {}
+	_prefetch_condition_key = ""
+	if cancel_if_prefetching and is_prefetching_realtime_poem():
+		cancel_realtime_poem_request()
+
+
+func consume_prefetched_realtime_poem() -> Dictionary:
+	if _prefetched_realtime_poem.is_empty():
+		return {}
+	var poem: Dictionary = _prefetched_realtime_poem
+	_prefetched_realtime_poem = {}
+	AppState.add_realtime_poem(poem, false)
+	return poem
+
+
+func promote_prefetched_realtime_poem() -> bool:
+	if not is_prefetching_realtime_poem():
+		return false
+	_llm_is_prefetch = false
+	return true
+
+
+func request_realtime_poem(ptype: String = "haiku", season: String = "秋", for_every_mode: bool = false, is_prefetch: bool = false, condition_key: String = "") -> void:
 	cancel_realtime_poem_request()
 	var api_key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
 	if api_key.is_empty():
-		_emit_fallback_creative_poem(ptype, "APIキー未設定のため内蔵の創作詩集から選びました")
+		if not is_prefetch:
+			_emit_fallback_creative_poem(ptype, "APIキー未設定のため内蔵の創作詩集から選びました")
 		return
 
 	var req_token := _llm_request_token
 	is_generating_realtime_poem = true
+	_llm_is_prefetch = is_prefetch
+	if is_prefetch:
+		_prefetch_condition_key = condition_key
 
 	var type_jp: String = str(AppState.TYPE_LABELS.get(ptype, "俳句"))
 	var preset: Dictionary = REALTIME_STYLE_PRESETS[randi() % REALTIME_STYLE_PRESETS.size()]
@@ -984,14 +1430,35 @@ func request_realtime_poem(ptype: String = "haiku", season: String = "秋", for_
 		"{\"title\":\"題名\",\"text\":\"本文（俳句・川柳は五七五を半角スペース区切り、和歌は五七五と七七を改行で分け各句は半角スペース区切り、漢詩は日本語書き下し文で各句を\\n改行）\",\"original\":\"漢詩の原文（五言絶句または七言絶句、漢詩以外は空文字）\",\"kaeriten\":\"漢詩の返り点付き原文（漢字の直後に[レ][一][二][三][上][下]を付与、例: 春眠不[レ]覚[レ]暁、漢詩以外は空文字）\",\"meaning\":\"わかりやすい現代語訳\",\"theme\":\"テーマ一語\",\"animal\":\"登場する動物や虫一語（なければ「なし」）\",\"person\":\"視点や登場人物一語\"}"
 	) % [type_jp, season, style_desc]
 
-	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+	var model_id := AppState.get_gemini_llm_model()
+	var url := "https://generativelanguage.googleapis.com/v1beta/interactions"
+	var poem_schema := {
+		"type": "object",
+		"properties": {
+			"title": {"type": "string", "description": "詩の題名"},
+			"text": {"type": "string", "description": "本文（俳句・川柳は五七五を半角スペース区切り、和歌は五七五と七七を改行で分け各句は半角スペース区切り、漢詩は日本語書き下し文で各句を改行）"},
+			"original": {"type": "string", "description": "漢詩の原文（五言絶句または七言絶句、漢詩以外は空文字）"},
+			"kaeriten": {"type": "string", "description": "漢詩の返り点付き原文（漢字の直後に[レ][一][二][三][上][下]を付与、漢詩以外は空文字）"},
+			"meaning": {"type": "string", "description": "わかりやすい現代語訳"},
+			"theme": {"type": "string", "description": "テーマ一語"},
+			"animal": {"type": "string", "description": "登場する動物や虫一語（なければ「なし」）"},
+			"person": {"type": "string", "description": "視点や登場人物一語"},
+		},
+		"required": ["title", "text", "original", "kaeriten", "meaning", "theme", "animal", "person"],
+	}
 	var body := JSON.stringify({
-		"contents": [{"parts": [{"text": prompt}]}],
-		"generationConfig": {"temperature": 1.0}
+		"model": model_id,
+		"input": prompt,
+		"response_format": {
+			"type": "text",
+			"mime_type": "application/json",
+			"schema": poem_schema,
+		},
 	})
 	var headers := PackedStringArray([
 		"Content-Type: application/json",
 		"x-goog-api-key: %s" % api_key,
+		"Api-Revision: 2026-05-20",
 	])
 	_http_llm.set_meta("req_type", ptype)
 	_http_llm.set_meta("req_season", season)
@@ -1001,60 +1468,113 @@ func request_realtime_poem(ptype: String = "haiku", season: String = "秋", for_
 	var err := _http_llm.request(url, headers, HTTPClient.METHOD_POST, body)
 	if err != OK:
 		is_generating_realtime_poem = false
-		_emit_fallback_creative_poem(ptype, "API通信不可のため内蔵の創作詩集から選びました")
+		_llm_is_prefetch = false
+		if not is_prefetch:
+			_emit_fallback_creative_poem(ptype, "API通信不可のため内蔵の創作詩集から選びました")
 
 
 func _on_llm_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	var req_token := int(_http_llm.get_meta("req_token", -1))
 	if req_token != _llm_request_token:
 		return
+	var was_prefetch := _llm_is_prefetch
 	is_generating_realtime_poem = false
+	_llm_is_prefetch = false
 	var req_type := str(_http_llm.get_meta("req_type", "haiku"))
 	var req_season := str(_http_llm.get_meta("req_season", "秋"))
 	var for_every_mode := bool(_http_llm.get_meta("for_every_mode", false))
 	var preset_var: Variant = _http_llm.get_meta("req_preset", {})
 	var preset: Dictionary = preset_var if preset_var is Dictionary else {}
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-		_emit_fallback_creative_poem(req_type, "API接続できない環境のため内蔵の創作詩集から選びました")
+		var err_msg := _format_llm_http_error(result, response_code, body)
+		if not was_prefetch:
+			_emit_fallback_creative_poem(req_type, err_msg)
 		return
 	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
 	if parsed is Dictionary:
-		var cands: Variant = parsed.get("candidates", [])
-		if cands is Array and cands.size() > 0:
-			var parts: Variant = cands[0].get("content", {}).get("parts", [])
-			if parts is Array and parts.size() > 0:
-				var raw_txt := str(parts[0].get("text", "")).strip_edges()
-				raw_txt = raw_txt.replace("```json", "").replace("```", "").strip_edges()
-				var poem_obj: Variant = JSON.parse_string(raw_txt)
-				if poem_obj is Dictionary and poem_obj.has("text"):
-					var orig_str := str(poem_obj.get("original", ""))
-					var kaeriten_str := str(poem_obj.get("kaeriten", ""))
-					if kaeriten_str.is_empty():
-						kaeriten_str = orig_str
-					var new_poem := {
-						"id": "rt_%d" % Time.get_ticks_msec(),
-						"mode": "creative",
-						"type": req_type,
-						"title": str(poem_obj.get("title", "酔虎即興詠")),
-						"text": str(poem_obj.get("text", "")),
-						"original": orig_str,
-						"kaeriten": kaeriten_str,
-						"chinese": orig_str,
-						"meaning": str(poem_obj.get("meaning", "")),
-						"author": str(preset.get("author", "酔虎AI詩人")),
-						"era": str(preset.get("era", "現代・創作")),
-						"region": str(preset.get("region", "リアルタイム創作")),
-						"season": req_season,
-						"theme": str(poem_obj.get("theme", "夢")),
-						"animal": str(poem_obj.get("animal", preset.get("animal", "なし"))),
-						"person": str(poem_obj.get("person", preset.get("person", "詩人"))),
-						"bg": str(preset.get("bg", "bg_tiger_bamboo")),
-					}
-					AppState.add_realtime_poem(new_poem, not for_every_mode)
-					AppState.status_message.emit("Gemini AIが新しい詩を創作しました")
-					realtime_poem_ready.emit(new_poem, true)
+		var raw_txt := _extract_interaction_text(parsed)
+		if not raw_txt.is_empty():
+			raw_txt = raw_txt.replace("```json", "").replace("```", "").strip_edges()
+			var poem_obj: Variant = JSON.parse_string(raw_txt)
+			if poem_obj is Dictionary and poem_obj.has("text"):
+				var orig_str := str(poem_obj.get("original", ""))
+				var kaeriten_str := str(poem_obj.get("kaeriten", ""))
+				if kaeriten_str.is_empty():
+					kaeriten_str = orig_str
+				var new_poem := {
+					"id": "rt_%d" % Time.get_ticks_msec(),
+					"mode": "creative",
+					"type": req_type,
+					"title": str(poem_obj.get("title", "酔虎即興詠")),
+					"text": str(poem_obj.get("text", "")),
+					"original": orig_str,
+					"kaeriten": kaeriten_str,
+					"chinese": orig_str,
+					"meaning": str(poem_obj.get("meaning", "")),
+					"author": str(preset.get("author", "酔虎AI詩人")),
+					"era": str(preset.get("era", "現代・創作")),
+					"region": str(preset.get("region", "リアルタイム創作")),
+					"season": req_season,
+					"theme": str(poem_obj.get("theme", "夢")),
+					"animal": str(poem_obj.get("animal", preset.get("animal", "なし"))),
+					"person": str(poem_obj.get("person", preset.get("person", "詩人"))),
+					"bg": str(preset.get("bg", "bg_tiger_bamboo")),
+				}
+				if was_prefetch:
+					# バックグラウンド先読み完了：通知を出さずに保持し、Gemini TTS 音声も続けて裏で先取りする
+					_prefetched_realtime_poem = new_poem
+					if str(AppState.settings.get("tts_engine", "default")) == "gemini" and _gemini_prefetch_stage == 0:
+						prefetch_gemini_for_poem(new_poem)
 					return
-	_emit_fallback_creative_poem(req_type, "応答解析に失敗したため内蔵の創作詩集から選びました")
+				AppState.add_realtime_poem(new_poem, not for_every_mode)
+				AppState.status_message.emit("Gemini AIが新しい詩を創作しました")
+				realtime_poem_ready.emit(new_poem, true)
+				return
+	push_warning("[TTSManager] Gemini AI創作 応答解析失敗: body=%s" % body.get_string_from_utf8().strip_edges().left(240))
+	if not was_prefetch:
+		_emit_fallback_creative_poem(req_type, "応答解析に失敗したため内蔵の創作詩集から選びました")
+
+
+## Interactions API のレスポンスから最終 model_output のテキストを抽出する（thought ステップは除外）
+func _extract_interaction_text(parsed: Dictionary) -> String:
+	var steps: Variant = parsed.get("steps", [])
+	if steps is Array and not steps.is_empty():
+		for i in range(steps.size() - 1, -1, -1):
+			var step: Variant = steps[i]
+			if not (step is Dictionary):
+				continue
+			if str(step.get("type", "")) != "model_output":
+				continue
+			var content: Variant = step.get("content", [])
+			if content is Array:
+				var parts_txt := PackedStringArray()
+				for block in content:
+					if block is Dictionary and str(block.get("type", "")) == "text":
+						var t := str(block.get("text", "")).strip_edges()
+						if not t.is_empty():
+							parts_txt.append(t)
+				if not parts_txt.is_empty():
+					return "\n".join(parts_txt)
+	var direct_out := str(parsed.get("output_text", "")).strip_edges()
+	if not direct_out.is_empty():
+		return direct_out
+	return ""
+
+
+func _format_llm_http_error(result: int, response_code: int, body: PackedByteArray) -> String:
+	var body_preview := body.get_string_from_utf8().strip_edges().left(240)
+	push_warning("[TTSManager] Gemini AI創作 HTTP失敗: result=%d code=%d body=%s" % [result, response_code, body_preview])
+	if result == HTTPRequest.RESULT_TIMEOUT:
+		return "AI創作がタイムアウトしたため内蔵の創作詩集から選びました"
+	if result == HTTPRequest.RESULT_CANT_CONNECT or result == HTTPRequest.RESULT_CANT_RESOLVE or result == HTTPRequest.RESULT_CONNECTION_ERROR:
+		return "Gemini APIへ接続できないため内蔵の創作詩集から選びました"
+	if result != HTTPRequest.RESULT_SUCCESS:
+		return "AI創作通信エラー（code:%d）のため内蔵の創作詩集から選びました" % result
+	if response_code == 401 or response_code == 403:
+		return "APIキーが無効または権限不足（HTTP %d）のため内蔵の創作詩集から選びました" % response_code
+	if response_code == 429:
+		return "APIの利用上限（HTTP 429）のため内蔵の創作詩集から選びました"
+	return "AI創作エラー（HTTP %d）のため内蔵の創作詩集から選びました" % response_code
 
 
 func _emit_fallback_creative_poem(ptype: String, msg: String) -> void:

@@ -935,6 +935,7 @@ func _on_current_poem_changed(poem: Dictionary) -> void:
 	if not _in_title:
 		TTSManager.start_recital(poem)
 		_sync_dock_labels()
+		_maybe_prefetch_next_realtime_poem()
 
 
 func _display_poem(poem: Dictionary, animate: bool) -> void:
@@ -1095,13 +1096,25 @@ func _style_ai_creative_button() -> void:
 
 
 func _on_settings_changed() -> void:
-	if not AppState.has_gemini_api_key() and TTSManager.is_generating_realtime_poem:
-		TTSManager.cancel_realtime_poem_request()
+	if not AppState.has_gemini_api_key():
+		if TTSManager.is_generating_realtime_poem:
+			TTSManager.cancel_realtime_poem_request()
+		TTSManager.clear_prefetched_realtime_poem(true)
+		TTSManager.cancel_gemini_prefetch()
+	elif not AppState.is_ai_realtime_every_enabled():
+		TTSManager.clear_prefetched_realtime_poem(true)
+	else:
+		# 毎回生成モード中に絞り込み条件やモデルが変わった場合は古い先読みを破棄して作り直す
+		var cur_cond := _build_realtime_condition_key()
+		if (TTSManager.has_prefetched_realtime_poem() or TTSManager.is_prefetching_realtime_poem()) and TTSManager.get_prefetch_condition_key() != cur_cond:
+			TTSManager.clear_prefetched_realtime_poem(true)
+			_maybe_prefetch_next_realtime_poem()
 	_sync_dock_labels()
 	_display_poem(AppState.get_current_poem(), false)
 
 
 func _on_tts_settings_changed_on_close() -> void:
+	TTSManager.cancel_gemini_prefetch()
 	if _in_title:
 		return
 	var poem := AppState.get_current_poem()
@@ -1127,14 +1140,7 @@ func _on_play_pause_pressed() -> void:
 func _on_next_pressed() -> void:
 	AudioManager.play_sfx("page_turn", 1.0, 0.02)
 	if AppState.is_ai_realtime_every_enabled():
-		if TTSManager.is_generating_realtime_poem:
-			_show_toast("酔虎AIが新しい詩を詠んでいます…")
-			return
-		if AppState.has_next_realtime_history():
-			AppState.next_realtime_history()
-		else:
-			TTSManager.stop_recital()
-			_request_realtime_poem(true)
+		_advance_realtime_every_poem(true)
 		return
 	AppState.next_poem()
 
@@ -1142,7 +1148,9 @@ func _on_next_pressed() -> void:
 func _on_prev_pressed() -> void:
 	AudioManager.play_sfx("page_turn", 1.0, 0.02)
 	if AppState.is_ai_realtime_every_enabled():
-		TTSManager.cancel_realtime_poem_request()
+		# フォアグラウンド待機中の生成のみキャンセルし、先読み済み／先読み中のキャッシュは保持する
+		if TTSManager.is_generating_realtime_poem and not TTSManager.is_prefetching_realtime_poem():
+			TTSManager.cancel_realtime_poem_request()
 		AppState.prev_realtime_history()
 		return
 	AppState.prev_poem()
@@ -1159,6 +1167,7 @@ func _on_fav_pressed() -> void:
 func _on_ai_creative_mode_toggled() -> void:
 	AudioManager.play_sfx("click")
 	TTSManager.cancel_realtime_poem_request()
+	TTSManager.clear_prefetched_realtime_poem(true)
 	var next_mode := AppState.cycle_ai_creative_mode()
 	if next_mode == "realtime":
 		TTSManager.stop_recital()
@@ -1167,10 +1176,18 @@ func _on_ai_creative_mode_toggled() -> void:
 
 
 func _on_realtime_create_requested() -> void:
+	TTSManager.clear_prefetched_realtime_poem(true)
 	_request_realtime_poem(false)
 
 
-func _request_realtime_poem(for_every_mode: bool) -> void:
+func _build_realtime_condition_key() -> String:
+	var types := AppState.get_selected_types()
+	var season := str(AppState.settings.get("season", "すべて"))
+	var model_id := AppState.get_gemini_llm_model()
+	return "%s|%s|%s" % [",".join(types), season, model_id]
+
+
+func _pick_realtime_type_and_season() -> Dictionary:
 	var sel_types: Array = AppState.get_selected_types()
 	var ptype: String = ""
 	if sel_types.is_empty():
@@ -1182,10 +1199,63 @@ func _request_realtime_poem(for_every_mode: bool) -> void:
 	if season == "すべて":
 		var seasons := ["春", "夏", "秋", "冬"]
 		season = seasons[randi() % seasons.size()]
+	return {"type": ptype, "season": season}
+
+
+func _maybe_prefetch_next_realtime_poem() -> void:
+	if _in_title or not AppState.is_ai_realtime_every_enabled():
+		return
+	if AppState.has_next_realtime_history():
+		return
+	if AppState.get_current_poem().is_empty():
+		return
+	if TTSManager.has_prefetched_realtime_poem() or TTSManager.is_generating_realtime_poem:
+		return
+	var picked := _pick_realtime_type_and_season()
+	TTSManager.request_realtime_poem(
+		str(picked["type"]),
+		str(picked["season"]),
+		true,
+		true,
+		_build_realtime_condition_key()
+	)
+
+
+func _advance_realtime_every_poem(stop_current_recital: bool) -> void:
+	if AppState.has_next_realtime_history():
+		AppState.next_realtime_history()
+		return
+	# 1. バックグラウンド先読み済みの詩があれば待ち時間 0 秒で即表示・朗読
+	if TTSManager.has_prefetched_realtime_poem():
+		var prefetched := TTSManager.consume_prefetched_realtime_poem()
+		if not prefetched.is_empty():
+			AppState.push_realtime_history(prefetched)
+			return
+	# 2. バックグラウンド先読みが通信中なら二重送信せずフォアグラウンド待機へ昇格
+	if TTSManager.is_prefetching_realtime_poem():
+		if stop_current_recital:
+			TTSManager.stop_recital()
+		TTSManager.promote_prefetched_realtime_poem()
+		_phase_lbl.text = "AIが新しい詩を創作中…"
+		_progress_bar.value = 0.0
+		_show_toast("酔虎AIが新しい詩を詠んでいます…")
+		return
+	# 3. 既にフォアグラウンド生成中なら重複送信を防止
+	if TTSManager.is_generating_realtime_poem:
+		_show_toast("酔虎AIが新しい詩を詠んでいます…")
+		return
+	# 4. キャッシュ空・未通信なら通常通り新規生成を開始
+	if stop_current_recital:
+		TTSManager.stop_recital()
+	_request_realtime_poem(true)
+
+
+func _request_realtime_poem(for_every_mode: bool) -> void:
+	var picked := _pick_realtime_type_and_season()
 	_phase_lbl.text = "AIが新しい詩を創作中…"
 	_progress_bar.value = 0.0
 	_show_toast("酔虎AIが新しい詩を詠んでいます…")
-	TTSManager.request_realtime_poem(ptype, season, for_every_mode)
+	TTSManager.request_realtime_poem(str(picked["type"]), str(picked["season"]), for_every_mode, false, _build_realtime_condition_key())
 
 
 func _on_realtime_poem_ready(poem: Dictionary, used_api: bool) -> void:
@@ -1228,12 +1298,7 @@ func _on_recital_finished() -> void:
 	if bool(AppState.settings.get("auto_advance", true)) and not _in_title and not _modals.visible:
 		AudioManager.play_sfx("page_turn", 0.65, 0.02)
 		if AppState.is_ai_realtime_every_enabled():
-			if TTSManager.is_generating_realtime_poem:
-				return
-			if AppState.has_next_realtime_history():
-				AppState.next_realtime_history()
-			else:
-				_request_realtime_poem(true)
+			_advance_realtime_every_poem(false)
 		else:
 			AppState.next_poem()
 	else:

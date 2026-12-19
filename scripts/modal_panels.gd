@@ -84,6 +84,9 @@ var _aivis_speakers_loading: bool = false
 var _aivis_last_fetched_url: String = ""
 var _tts_settings_dirty: bool = false
 var _gemini_key_edit: LineEdit
+var _gemini_voice_opt: OptionButton
+var _gemini_style_opt: OptionButton
+var _gemini_llm_model_opt: OptionButton
 var _settings_note_lbl: Label
 var _settings_rt_btn: Button
 
@@ -1147,8 +1150,49 @@ func _build_settings_modal() -> PanelContainer:
 	r6.add_child(_gemini_key_edit)
 	v.add_child(r6)
 
+	var r7 := _make_setting_row("Gemini 声質:")
+	_gemini_voice_opt = OptionButton.new()
+	for vopt in AppState.GEMINI_VOICE_OPTIONS:
+		_gemini_voice_opt.add_item(str(vopt.get("label", "")))
+	_gemini_voice_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gemini_voice_opt.item_selected.connect(func(idx: int) -> void:
+		var safe_idx := clampi(idx, 0, AppState.GEMINI_VOICE_OPTIONS.size() - 1)
+		var vid := str(AppState.GEMINI_VOICE_OPTIONS[safe_idx].get("id", "Kore"))
+		AppState.update_setting("gemini_voice", vid)
+		_tts_settings_dirty = true
+	)
+	r7.add_child(_gemini_voice_opt)
+	v.add_child(r7)
+
+	var r8 := _make_setting_row("Gemini 語り口:")
+	_gemini_style_opt = OptionButton.new()
+	for sopt in AppState.GEMINI_STYLE_OPTIONS:
+		_gemini_style_opt.add_item(str(sopt.get("label", "")))
+	_gemini_style_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gemini_style_opt.item_selected.connect(func(idx: int) -> void:
+		var safe_idx := clampi(idx, 0, AppState.GEMINI_STYLE_OPTIONS.size() - 1)
+		var sid := str(AppState.GEMINI_STYLE_OPTIONS[safe_idx].get("id", "calm"))
+		AppState.update_setting("gemini_style", sid)
+		_tts_settings_dirty = true
+	)
+	r8.add_child(_gemini_style_opt)
+	v.add_child(r8)
+
+	var r9 := _make_setting_row("AI創作モデル:")
+	_gemini_llm_model_opt = OptionButton.new()
+	for mopt in AppState.GEMINI_LLM_MODEL_OPTIONS:
+		_gemini_llm_model_opt.add_item(str(mopt.get("label", "")))
+	_gemini_llm_model_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gemini_llm_model_opt.item_selected.connect(func(idx: int) -> void:
+		var safe_idx := clampi(idx, 0, AppState.GEMINI_LLM_MODEL_OPTIONS.size() - 1)
+		var mid := str(AppState.GEMINI_LLM_MODEL_OPTIONS[safe_idx].get("id", "gemini-4-hydrogen"))
+		AppState.update_setting("gemini_llm_model", mid)
+	)
+	r9.add_child(_gemini_llm_model_opt)
+	v.add_child(r9)
+
 	_settings_note_lbl = Label.new()
-	_settings_note_lbl.text = "※ AivisSpeechはローカルPCで起動したサーバーに接続します。APIキーはセッション中のみ保持されます。"
+	_settings_note_lbl.text = "※ AivisSpeechはローカルPCで起動したサーバーに接続します（日本語専用のため「中国語 → 書き下し文」の中国語朗読はスキップされます）。APIキーはセッション中のみ保持されます。"
 	_settings_note_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_settings_note_lbl.add_theme_font_size_override("font_size", 13)
 	_settings_note_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_DIM)
@@ -1251,6 +1295,30 @@ func _sync_settings_ui() -> void:
 	_aivis_url_edit.text = str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101"))
 	_rebuild_aivis_speaker_dropdown()
 	_gemini_key_edit.text = str(AppState.settings.get("gemini_api_key", ""))
+	if _gemini_voice_opt != null:
+		var cur_voice := AppState.get_gemini_voice()
+		var voice_sel := 0
+		for i in range(AppState.GEMINI_VOICE_OPTIONS.size()):
+			if str(AppState.GEMINI_VOICE_OPTIONS[i].get("id", "")) == cur_voice:
+				voice_sel = i
+				break
+		_gemini_voice_opt.select(voice_sel)
+	if _gemini_style_opt != null:
+		var cur_style := AppState.get_gemini_style()
+		var style_sel := 0
+		for i in range(AppState.GEMINI_STYLE_OPTIONS.size()):
+			if str(AppState.GEMINI_STYLE_OPTIONS[i].get("id", "")) == cur_style:
+				style_sel = i
+				break
+		_gemini_style_opt.select(style_sel)
+	if _gemini_llm_model_opt != null:
+		var cur_model := AppState.get_gemini_llm_model()
+		var model_sel := 0
+		for i in range(AppState.GEMINI_LLM_MODEL_OPTIONS.size()):
+			if str(AppState.GEMINI_LLM_MODEL_OPTIONS[i].get("id", "")) == cur_model:
+				model_sel = i
+				break
+		_gemini_llm_model_opt.select(model_sel)
 
 
 func _get_normalized_aivis_url() -> String:
