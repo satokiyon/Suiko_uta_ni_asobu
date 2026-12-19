@@ -10,6 +10,7 @@ signal status_message(msg: String)
 const SAVE_KEY := "suiko_uta_save_v1"
 
 const ALL_MODES := ["classic", "creative", "favorites"]
+const AI_CREATIVE_MODES := ["creative_only", "both", "realtime", "off"]
 const ALL_TYPES := ["kanshi", "waka", "senryu", "haiku"]
 const FILTER_DROPDOWN_KEYS := ["season", "theme", "animal", "person", "era", "region", "author"]
 const ALL_FILTER_LABEL := "すべて"
@@ -54,6 +55,7 @@ const DEFAULT_SETTINGS := {
 	"filter_logic": "and", # "and" or "or"
 	"mode": "classic",
 	"modes": ["classic"],
+	"ai_realtime_every": false,
 	"type": "all",
 	"types": [], # empty = all
 	"season": "すべて",
@@ -91,6 +93,8 @@ var authors: Dictionary = {}
 var poems_classic: Array = []
 var poems_creative: Array = []
 var ai_realtime_poems: Array = []
+var ai_realtime_history: Array = []
+var ai_realtime_index: int = -1
 var poems_by_id: Dictionary = {}
 
 var settings: Dictionary = DEFAULT_SETTINGS.duplicate(true)
@@ -199,6 +203,13 @@ func _hydrate_from_storage() -> void:
 	if saved_font_ver < FONT_DEFAULTS_VERSION:
 		settings["kanshi_font"] = UITheme.DEFAULT_KANSHI_FONT_ID
 		settings["font_defaults_version"] = FONT_DEFAULTS_VERSION
+	# 再起動時は API キーが空のため、毎回生成モードが保存されていた場合は「AI創作のみ」へフォールバックする
+	if bool(settings.get("ai_realtime_every", false)) and not has_gemini_api_key():
+		settings["ai_realtime_every"] = false
+		settings["modes"] = ["creative"]
+		settings["mode"] = "creative"
+	else:
+		settings["ai_realtime_every"] = bool(settings.get("ai_realtime_every", false)) and has_gemini_api_key()
 	_normalize_filter_settings()
 
 	var saved_favs: Variant = raw.get("favorites")
@@ -277,8 +288,12 @@ func _normalize_filter_settings() -> void:
 			fallback_mode = "classic"
 		clean_modes = [fallback_mode]
 	clean_modes = _order_by_list(clean_modes, ALL_MODES)
+	# AND条件中でも「実在の名作＋創作モード」の両立は許可する
 	if logic == "and" and clean_modes.size() > 1:
-		clean_modes = [clean_modes[0]]
+		if clean_modes.has("classic") and clean_modes.has("creative") and not clean_modes.has("favorites"):
+			clean_modes = ["classic", "creative"]
+		else:
+			clean_modes = [clean_modes[0]]
 	settings["modes"] = clean_modes
 	settings["mode"] = str(clean_modes[0])
 
@@ -342,6 +357,12 @@ func save_now() -> void:
 
 
 func get_current_poem() -> Dictionary:
+	if is_ai_realtime_every_enabled():
+		if ai_realtime_history.is_empty():
+			return {}
+		ai_realtime_index = clampi(ai_realtime_index, 0, ai_realtime_history.size() - 1)
+		var rt_item: Variant = ai_realtime_history[ai_realtime_index]
+		return rt_item if rt_item is Dictionary else {}
 	if filtered_poems.is_empty():
 		return {}
 	current_index = clampi(current_index, 0, filtered_poems.size() - 1)
@@ -409,10 +430,18 @@ func set_filter_logic(logic: String) -> void:
 func toggle_mode(m_key: String) -> void:
 	if not ALL_MODES.has(m_key):
 		return
+	var was_realtime := bool(settings.get("ai_realtime_every", false))
+	settings["ai_realtime_every"] = false
 	var modes := get_selected_modes()
 	if is_or_logic():
 		if modes.has(m_key):
 			if modes.size() <= 1:
+				if was_realtime:
+					_normalize_filter_settings()
+					_rebuild_playlist(true)
+					settings_changed.emit()
+					save_now()
+					return
 				status_message.emit("モードは1つ以上選択してください")
 				return
 			modes.erase(m_key)
@@ -422,7 +451,7 @@ func toggle_mode(m_key: String) -> void:
 		settings["modes"] = modes
 		settings["mode"] = str(modes[0])
 	else:
-		if modes.size() == 1 and str(modes[0]) == m_key:
+		if not was_realtime and modes.size() == 1 and str(modes[0]) == m_key:
 			if not _prune_invalid_dropdown_filters():
 				return
 		else:
@@ -473,7 +502,9 @@ func set_filter(key: String, value: String) -> void:
 	if key == "mode":
 		if not ALL_MODES.has(value):
 			return
-		var mode_changed := (get_selected_modes() != [value])
+		var was_realtime := bool(settings.get("ai_realtime_every", false))
+		settings["ai_realtime_every"] = false
+		var mode_changed := was_realtime or (get_selected_modes() != [value])
 		settings["modes"] = [value]
 		settings["mode"] = value
 		var pruned := _prune_invalid_dropdown_filters()
@@ -530,11 +561,87 @@ func update_setting(key: String, value: Variant) -> void:
 		var normalized := normalize_window_mode(str(value))
 		settings[key] = normalized
 		apply_window_mode(normalized, false)
+	elif key == "gemini_api_key":
+		settings[key] = value
+		# APIキーが消去された場合、毎回生成モード中であれば「AI創作のみ」へ自動切替する
+		if bool(settings.get("ai_realtime_every", false)) and not has_gemini_api_key():
+			settings["ai_realtime_every"] = false
+			settings["modes"] = ["creative"]
+			settings["mode"] = "creative"
+			_normalize_filter_settings()
+			_rebuild_playlist(true)
+			status_message.emit("APIキーが未設定になったため「AI創作のみ」に切り替えました")
+			save_now()
 	else:
 		settings[key] = value
 	settings_changed.emit()
 	if key != "gemini_api_key":
 		save_now()
+
+
+func has_gemini_api_key() -> bool:
+	return not str(settings.get("gemini_api_key", "")).strip_edges().is_empty()
+
+
+func is_ai_realtime_every_enabled() -> bool:
+	return bool(settings.get("ai_realtime_every", false)) and has_gemini_api_key()
+
+
+func get_ai_creative_mode() -> String:
+	if is_ai_realtime_every_enabled():
+		return "realtime"
+	var modes := get_selected_modes()
+	if modes.has("favorites"):
+		return "off"
+	var has_classic := modes.has("classic")
+	var has_creative := modes.has("creative")
+	if has_classic and has_creative:
+		return "both"
+	if has_creative:
+		return "creative_only"
+	return "off"
+
+
+func cycle_ai_creative_mode() -> String:
+	var order: Array = ["creative_only", "both", "realtime", "off"] if has_gemini_api_key() else ["creative_only", "both", "off"]
+	var cur := get_ai_creative_mode()
+	var idx := order.find(cur)
+	var nxt: String = str(order[(idx + 1) % order.size()]) if idx >= 0 else "creative_only"
+
+	if nxt == "creative_only":
+		settings["ai_realtime_every"] = false
+		settings["modes"] = ["creative"]
+		settings["mode"] = "creative"
+		_normalize_filter_settings()
+		_rebuild_playlist(true)
+		status_message.emit("AI創作のみ朗読に切り替えました")
+	elif nxt == "both":
+		settings["ai_realtime_every"] = false
+		settings["modes"] = ["classic", "creative"]
+		settings["mode"] = "classic"
+		_normalize_filter_settings()
+		_rebuild_playlist(true)
+		status_message.emit("AI創作と実在の両方を朗読に切り替えました")
+	elif nxt == "realtime":
+		settings["ai_realtime_every"] = true
+		settings["modes"] = ["creative"]
+		settings["mode"] = "creative"
+		_normalize_filter_settings()
+		# 毎回生成モードは直後に新規生成を実行するため、ここではプレイリストの自動朗読を発火しない
+		_rebuild_playlist(false)
+		playlist_changed.emit()
+		status_message.emit("AIで毎回生成モードに切り替えました")
+	else:
+		settings["ai_realtime_every"] = false
+		settings["modes"] = ["classic"]
+		settings["mode"] = "classic"
+		_normalize_filter_settings()
+		_rebuild_playlist(true)
+		status_message.emit("AI創作OFF（実在の詩のみ朗読）に切り替えました")
+
+	settings_changed.emit()
+	save_now()
+	return nxt
 
 
 func normalize_window_mode(mode_id: String) -> String:
@@ -898,6 +1005,8 @@ func shuffle_and_start() -> Dictionary:
 
 
 func get_selected_modes_label() -> String:
+	if is_ai_realtime_every_enabled():
+		return "AI毎回生成"
 	var labels: Array = []
 	for m in get_selected_modes():
 		labels.append(str(MODE_LABELS.get(str(m), str(m))))
@@ -1003,6 +1112,10 @@ func prev_poem() -> Dictionary:
 func select_index(idx: int) -> Dictionary:
 	if filtered_poems.is_empty():
 		return {}
+	if bool(settings.get("ai_realtime_every", false)):
+		settings["ai_realtime_every"] = false
+		settings_changed.emit()
+		save_now()
 	var target := clampi(idx, 0, filtered_poems.size() - 1)
 	if is_shuffle_enabled():
 		_ensure_shuffle_deck()
@@ -1068,29 +1181,67 @@ func toggle_favorite(poem_id: String) -> bool:
 	return added
 
 
-func add_realtime_poem(poem: Dictionary) -> void:
+func add_realtime_poem(poem: Dictionary, switch_to_creative_playlist: bool = true) -> void:
 	ai_realtime_poems.push_front(poem)
 	if poem.has("id"):
 		poems_by_id[str(poem["id"])] = poem
+	if not switch_to_creative_playlist:
+		return
+	settings["ai_realtime_every"] = false
 	settings["modes"] = ["creative"]
 	settings["mode"] = "creative"
-	settings["types"] = []
-	settings["type"] = "all"
 	_normalize_filter_settings()
 	_rebuild_playlist(false)
-	if not filtered_poems.is_empty():
-		var new_idx := filtered_poems.find(poem)
-		if new_idx < 0:
-			new_idx = 0
-		if is_shuffle_enabled():
-			_init_shuffle_session(new_idx, -1)
-		else:
-			current_index = new_idx
+	var new_idx := filtered_poems.find(poem)
+	if new_idx < 0:
+		# 既存の検索条件等で除外された場合も、生成直後の1首は必ず表示・朗読できるように先頭へ追加する
+		filtered_poems.push_front(poem)
+		new_idx = 0
+	if is_shuffle_enabled():
+		_init_shuffle_session(new_idx, -1)
 	else:
-		current_index = 0
+		current_index = new_idx
 	playlist_changed.emit()
 	current_poem_changed.emit(get_current_poem())
 	settings_changed.emit()
+
+
+func push_realtime_history(poem: Dictionary) -> void:
+	if poem.is_empty():
+		return
+	if poem.has("id") and not poems_by_id.has(str(poem["id"])):
+		poems_by_id[str(poem["id"])] = poem
+	ai_realtime_history.append(poem)
+	ai_realtime_index = ai_realtime_history.size() - 1
+	playlist_changed.emit()
+	current_poem_changed.emit(get_current_poem())
+
+
+func has_next_realtime_history() -> bool:
+	return ai_realtime_index >= 0 and ai_realtime_index < ai_realtime_history.size() - 1
+
+
+func next_realtime_history() -> Dictionary:
+	if not has_next_realtime_history():
+		return {}
+	ai_realtime_index += 1
+	var poem := get_current_poem()
+	playlist_changed.emit()
+	current_poem_changed.emit(poem)
+	return poem
+
+
+func prev_realtime_history() -> Dictionary:
+	if ai_realtime_history.is_empty():
+		return {}
+	if ai_realtime_index > 0:
+		ai_realtime_index -= 1
+		var poem := get_current_poem()
+		playlist_changed.emit()
+		current_poem_changed.emit(poem)
+		return poem
+	status_message.emit("生成履歴の先頭です")
+	return get_current_poem()
 
 
 func get_author_info(author_name: String) -> Dictionary:

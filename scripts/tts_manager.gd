@@ -21,10 +21,12 @@ enum SegState {
 var is_playing: bool = false
 var is_paused: bool = false
 var current_phase: String = "poem" # "poem", "poem_zh", "poem_ja", or "meaning"
+var is_generating_realtime_poem: bool = false
 
 var _current_poem: Dictionary = {}
 var _recital_token: int = 0
 var _http_request_token: int = 0
+var _llm_request_token: int = 0
 
 var _phase_queue: Array = []
 var _in_inter_phase_pause: bool = false
@@ -955,11 +957,22 @@ const REALTIME_STYLE_PRESETS := [
 ]
 
 
-func request_realtime_poem(ptype: String = "haiku", season: String = "秋") -> void:
+func cancel_realtime_poem_request() -> void:
+	_llm_request_token += 1
+	is_generating_realtime_poem = false
+	if _http_llm != null:
+		_http_llm.cancel_request()
+
+
+func request_realtime_poem(ptype: String = "haiku", season: String = "秋", for_every_mode: bool = false) -> void:
+	cancel_realtime_poem_request()
 	var api_key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
 	if api_key.is_empty():
 		_emit_fallback_creative_poem(ptype, "APIキー未設定のため内蔵の創作詩集から選びました")
 		return
+
+	var req_token := _llm_request_token
+	is_generating_realtime_poem = true
 
 	var type_jp: String = str(AppState.TYPE_LABELS.get(ptype, "俳句"))
 	var preset: Dictionary = REALTIME_STYLE_PRESETS[randi() % REALTIME_STYLE_PRESETS.size()]
@@ -983,14 +996,22 @@ func request_realtime_poem(ptype: String = "haiku", season: String = "秋") -> v
 	_http_llm.set_meta("req_type", ptype)
 	_http_llm.set_meta("req_season", season)
 	_http_llm.set_meta("req_preset", preset)
+	_http_llm.set_meta("req_token", req_token)
+	_http_llm.set_meta("for_every_mode", for_every_mode)
 	var err := _http_llm.request(url, headers, HTTPClient.METHOD_POST, body)
 	if err != OK:
+		is_generating_realtime_poem = false
 		_emit_fallback_creative_poem(ptype, "API通信不可のため内蔵の創作詩集から選びました")
 
 
 func _on_llm_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	var req_token := int(_http_llm.get_meta("req_token", -1))
+	if req_token != _llm_request_token:
+		return
+	is_generating_realtime_poem = false
 	var req_type := str(_http_llm.get_meta("req_type", "haiku"))
 	var req_season := str(_http_llm.get_meta("req_season", "秋"))
+	var for_every_mode := bool(_http_llm.get_meta("for_every_mode", false))
 	var preset_var: Variant = _http_llm.get_meta("req_preset", {})
 	var preset: Dictionary = preset_var if preset_var is Dictionary else {}
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
@@ -1029,7 +1050,7 @@ func _on_llm_http_completed(result: int, response_code: int, _headers: PackedStr
 						"person": str(poem_obj.get("person", preset.get("person", "詩人"))),
 						"bg": str(preset.get("bg", "bg_tiger_bamboo")),
 					}
-					AppState.add_realtime_poem(new_poem)
+					AppState.add_realtime_poem(new_poem, not for_every_mode)
 					AppState.status_message.emit("Gemini AIが新しい詩を創作しました")
 					realtime_poem_ready.emit(new_poem, true)
 					return
@@ -1037,6 +1058,7 @@ func _on_llm_http_completed(result: int, response_code: int, _headers: PackedStr
 
 
 func _emit_fallback_creative_poem(ptype: String, msg: String) -> void:
+	is_generating_realtime_poem = false
 	var candidates: Array = []
 	for p in AppState.poems_creative:
 		if p is Dictionary and (ptype == "all" or str(p.get("type", "")) == ptype):

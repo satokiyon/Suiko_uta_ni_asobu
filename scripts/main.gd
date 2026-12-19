@@ -543,9 +543,8 @@ func _build_recital_hud() -> void:
 	)
 	_dock_row1.add_child(_kanshi_mode_btn)
 
-	_ai_create_btn = _make_hud_btn("✨ AI創作")
-	UITheme.style_accent_button(_ai_create_btn, false)
-	_ai_create_btn.pressed.connect(_on_realtime_create_requested)
+	_ai_create_btn = _make_hud_btn("AI創作: OFF")
+	_ai_create_btn.pressed.connect(_on_ai_creative_mode_toggled)
 	_dock_row1.add_child(_ai_create_btn)
 
 	# --- TOAST NOTIFICATION ---
@@ -900,7 +899,7 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 				btn.remove_theme_font_size_override("font_size")
 
 	UITheme.style_accent_button(_play_btn, true, m, s)
-	UITheme.style_accent_button(_ai_create_btn, false, m, s)
+	_style_ai_creative_button()
 
 	# --- 5. Toast ---
 	if m == UITheme.LayoutMode.PORTRAIT:
@@ -941,8 +940,12 @@ func _on_current_poem_changed(poem: Dictionary) -> void:
 func _display_poem(poem: Dictionary, animate: bool) -> void:
 	_update_header_counters()
 	if poem.is_empty():
-		_poem_title_lbl.text = "該当する詩がありません"
-		_poem_view.set_poem("絞り込み条件を変更するか、\nお気に入りを登録してください。", "", false, false, "", "original_only", _layout_mode, _last_vp_size, AppState.get_poem_font_id(), AppState.get_kanshi_font_id())
+		if AppState.is_ai_realtime_every_enabled():
+			_poem_title_lbl.text = "AIが新しい詩を創作中…"
+			_poem_view.set_poem("酔虎AIが新しい詩を詠んでいます…\nしばらくお待ちください。", "", false, false, "", "original_only", _layout_mode, _last_vp_size, AppState.get_poem_font_id(), AppState.get_kanshi_font_id())
+		else:
+			_poem_title_lbl.text = "該当する詩がありません"
+			_poem_view.set_poem("絞り込み条件を変更するか、\nお気に入りを登録してください。", "", false, false, "", "original_only", _layout_mode, _last_vp_size, AppState.get_poem_font_id(), AppState.get_kanshi_font_id())
 		_poem_meta_lbl.text = ""
 		_meaning_lbl.text = ""
 		_meaning_panel.visible = false
@@ -1006,6 +1009,13 @@ func _update_header_counters() -> void:
 	if _mode_badge_lbl == null:
 		return
 	_mode_badge_lbl.text = AppState.get_mode_badge_text()
+	if AppState.is_ai_realtime_every_enabled():
+		var hist_total := AppState.ai_realtime_history.size()
+		if hist_total > 0 and AppState.ai_realtime_index >= 0:
+			_counter_lbl.text = "生成 %d / %d 首" % [AppState.ai_realtime_index + 1, hist_total]
+		else:
+			_counter_lbl.text = "AI生成中…"
+		return
 	var total := AppState.filtered_poems.size()
 	var shuf_prefix := "シャッフル " if AppState.is_shuffle_enabled() else ""
 	if total > 0:
@@ -1052,9 +1062,41 @@ func _sync_dock_labels() -> void:
 			_kanshi_mode_btn.text = "書き下し: OFF"
 
 	_ai_create_btn.visible = true
+	_style_ai_creative_button()
+
+
+func _style_ai_creative_button() -> void:
+	if _ai_create_btn == null:
+		return
+	var mode := AppState.get_ai_creative_mode()
+	var s := UITheme.get_ui_scale(_layout_mode, _last_vp_size)
+	if mode == "off":
+		_ai_create_btn.text = "AI創作: OFF"
+		_ai_create_btn.remove_theme_stylebox_override("normal")
+		_ai_create_btn.remove_theme_stylebox_override("hover")
+		_ai_create_btn.remove_theme_stylebox_override("pressed")
+		_ai_create_btn.remove_theme_color_override("font_color")
+	elif mode == "creative_only":
+		_ai_create_btn.text = "✨ AI創作のみ"
+		UITheme.style_accent_button(_ai_create_btn, false, _layout_mode, s)
+	elif mode == "both":
+		_ai_create_btn.text = "✨ AI＋実在"
+		UITheme.style_accent_button(_ai_create_btn, false, _layout_mode, s)
+	else:
+		_ai_create_btn.text = "✨ AI毎回生成"
+		var r := maxi(6, int(round((14.0 if _layout_mode == UITheme.LayoutMode.PORTRAIT else 12.0) * s)))
+		var bw := maxi(1, int(round((2.0 if _layout_mode == UITheme.LayoutMode.PORTRAIT else 1.0) * s)))
+		var ph := maxi(8, int(round((14.0 if _layout_mode == UITheme.LayoutMode.PORTRAIT else (14.0 if _layout_mode == UITheme.LayoutMode.COMPACT_LANDSCAPE else 18.0)) * s)))
+		var pv := maxi(6, int(round((10.0 if _layout_mode == UITheme.LayoutMode.PORTRAIT else (8.0 if _layout_mode == UITheme.LayoutMode.COMPACT_LANDSCAPE else 10.0)) * s)))
+		_ai_create_btn.add_theme_stylebox_override("normal", UITheme.make_box(UITheme.COL_JADE, UITheme.COL_GOLD_BRIGHT, r, bw, ph, pv))
+		_ai_create_btn.add_theme_stylebox_override("hover", UITheme.make_box(UITheme.COL_JADE_HOVER, UITheme.COL_GOLD_BRIGHT, r, bw, ph, pv))
+		_ai_create_btn.add_theme_stylebox_override("pressed", UITheme.make_box(UITheme.COL_JADE.darkened(0.18), UITheme.COL_GOLD_BRIGHT, r, bw, ph, pv))
+		_ai_create_btn.add_theme_color_override("font_color", Color(1.0, 0.98, 0.93, 1.0))
 
 
 func _on_settings_changed() -> void:
+	if not AppState.has_gemini_api_key() and TTSManager.is_generating_realtime_poem:
+		TTSManager.cancel_realtime_poem_request()
 	_sync_dock_labels()
 	_display_poem(AppState.get_current_poem(), false)
 
@@ -1084,11 +1126,25 @@ func _on_play_pause_pressed() -> void:
 
 func _on_next_pressed() -> void:
 	AudioManager.play_sfx("page_turn", 1.0, 0.02)
+	if AppState.is_ai_realtime_every_enabled():
+		if TTSManager.is_generating_realtime_poem:
+			_show_toast("酔虎AIが新しい詩を詠んでいます…")
+			return
+		if AppState.has_next_realtime_history():
+			AppState.next_realtime_history()
+		else:
+			TTSManager.stop_recital()
+			_request_realtime_poem(true)
+		return
 	AppState.next_poem()
 
 
 func _on_prev_pressed() -> void:
 	AudioManager.play_sfx("page_turn", 1.0, 0.02)
+	if AppState.is_ai_realtime_every_enabled():
+		TTSManager.cancel_realtime_poem_request()
+		AppState.prev_realtime_history()
+		return
 	AppState.prev_poem()
 
 
@@ -1100,7 +1156,21 @@ func _on_fav_pressed() -> void:
 	AppState.toggle_favorite(str(p.get("id", "")))
 
 
+func _on_ai_creative_mode_toggled() -> void:
+	AudioManager.play_sfx("click")
+	TTSManager.cancel_realtime_poem_request()
+	var next_mode := AppState.cycle_ai_creative_mode()
+	if next_mode == "realtime":
+		TTSManager.stop_recital()
+		_request_realtime_poem(true)
+	_sync_dock_labels()
+
+
 func _on_realtime_create_requested() -> void:
+	_request_realtime_poem(false)
+
+
+func _request_realtime_poem(for_every_mode: bool) -> void:
 	var sel_types: Array = AppState.get_selected_types()
 	var ptype: String = ""
 	if sel_types.is_empty():
@@ -1112,11 +1182,17 @@ func _on_realtime_create_requested() -> void:
 	if season == "すべて":
 		var seasons := ["春", "夏", "秋", "冬"]
 		season = seasons[randi() % seasons.size()]
+	_phase_lbl.text = "AIが新しい詩を創作中…"
+	_progress_bar.value = 0.0
 	_show_toast("酔虎AIが新しい詩を詠んでいます…")
-	TTSManager.request_realtime_poem(ptype, season)
+	TTSManager.request_realtime_poem(ptype, season, for_every_mode)
 
 
 func _on_realtime_poem_ready(poem: Dictionary, used_api: bool) -> void:
+	if AppState.is_ai_realtime_every_enabled():
+		# 毎回生成モード中は API 成功・フォールバックいずれもモードを維持し、履歴へ追加して朗読する
+		AppState.push_realtime_history(poem)
+		return
 	if not used_api:
 		AppState.set_filter("mode", "creative")
 		var idx := AppState.filtered_poems.find(poem)
@@ -1151,7 +1227,15 @@ func _on_recital_finished() -> void:
 	_progress_bar.value = 1.0
 	if bool(AppState.settings.get("auto_advance", true)) and not _in_title and not _modals.visible:
 		AudioManager.play_sfx("page_turn", 0.65, 0.02)
-		AppState.next_poem()
+		if AppState.is_ai_realtime_every_enabled():
+			if TTSManager.is_generating_realtime_poem:
+				return
+			if AppState.has_next_realtime_history():
+				AppState.next_realtime_history()
+			else:
+				_request_realtime_poem(true)
+		else:
+			AppState.next_poem()
 	else:
 		_phase_lbl.text = "朗読完了"
 		_sync_dock_labels()

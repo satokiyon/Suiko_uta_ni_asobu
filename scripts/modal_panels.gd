@@ -584,13 +584,15 @@ func _refresh_filter_controls() -> void:
 			_logic_hint_lbl.text = "AND条件：選んだ条件をすべて満たす詩のみ表示します（複数条件を重ねると0件になる場合があります）"
 			_logic_hint_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_SUB)
 
+	var selected_modes := AppState.get_selected_modes()
+	var multi_modes := is_or or selected_modes.size() > 1
 	if _mode_lbl != null:
 		_mode_lbl.text = "モード(複数可):" if is_or else "モード:"
 	for k in _mode_buttons.keys():
 		var btn: Button = _mode_buttons[k]
 		var selected := AppState.has_mode(k)
 		var base_txt := str(AppState.MODE_LABELS[k])
-		btn.text = ("✓ " + base_txt) if (is_or and selected) else base_txt
+		btn.text = ("✓ " + base_txt) if (multi_modes and selected) else base_txt
 		UITheme.style_chip_button(btn, selected, _layout_mode, is_or, s)
 
 	if _type_lbl != null:
