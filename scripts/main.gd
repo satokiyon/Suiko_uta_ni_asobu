@@ -324,10 +324,13 @@ func _build_recital_hud() -> void:
 	_mode_badge_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_SUB)
 	_mode_badge_lbl.add_theme_constant_override("outline_size", 2)
 	_mode_badge_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	_mode_badge_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_top_row1.add_child(_mode_badge_lbl)
 
 	_counter_lbl = Label.new()
 	_counter_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_counter_lbl.clip_text = true
+	_counter_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_counter_lbl.add_theme_font_size_override("font_size", 15)
 	_counter_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_DIM)
 	_counter_lbl.add_theme_constant_override("outline_size", 2)
@@ -699,8 +702,10 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 			btn.custom_minimum_size = Vector2(0, 42.0 * s)
 			btn.add_theme_font_size_override("font_size", int(round(17.0 * s)))
 	else:
-		_recital_root.add_theme_constant_override("margin_left", int(round(24.0 * s)))
-		_recital_root.add_theme_constant_override("margin_right", int(round(24.0 * s)))
+		var desktop_margin_h: int = int(round(24.0 * s))
+		var desktop_avail_w: float = maxf(320.0, vp.x - float(desktop_margin_h * 2))
+		_recital_root.add_theme_constant_override("margin_left", desktop_margin_h)
+		_recital_root.add_theme_constant_override("margin_right", desktop_margin_h)
 		_recital_root.add_theme_constant_override("margin_top", int(round(10.0 * s)))
 		_recital_root.add_theme_constant_override("margin_bottom", int(round(10.0 * s)))
 		_main_v.add_theme_constant_override("separation", int(round(6.0 * s)))
@@ -712,11 +717,13 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 		_counter_lbl.add_theme_font_size_override("font_size", int(round(15.0 * s)))
 		_counter_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 
-		_top_row2.visible = false
+		var wrap_top_bar: bool = (desktop_avail_w < 820.0 * s)
+		_top_row2.visible = wrap_top_bar
+		_top_row2.add_theme_constant_override("separation", int(round(8.0 * s)))
 		for b in [_bgm_pill_btn, _filter_btn, _settings_btn]:
 			var btn: Button = b
-			_reparent_to(btn, _top_row1)
-			btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			_reparent_to(btn, _top_row2 if wrap_top_bar else _top_row1)
+			btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL if wrap_top_bar else Control.SIZE_SHRINK_BEGIN
 			btn.custom_minimum_size = Vector2(0, 0)
 			btn.remove_theme_font_size_override("font_size")
 
@@ -761,23 +768,26 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 		_meaning_lbl.custom_minimum_size = Vector2(cw - 40.0 * s, 0)
 		_meaning_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	else:
+		var desktop_card_avail_w: float = maxf(320.0, vp.x - float(int(round(24.0 * s)) * 2))
+		var desktop_card_w: float = minf(780.0 * s, desktop_card_avail_w)
+		var desktop_meaning_w: float = maxf(240.0, desktop_card_w - 50.0 * s)
 		_stage_v.add_theme_constant_override("separation", int(round(8.0 * s)))
 		_poem_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		_poem_card.custom_minimum_size = Vector2(780.0 * s, 190.0 * s)
+		_poem_card.custom_minimum_size = Vector2(desktop_card_w, 190.0 * s)
 		_poem_card.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.05, 0.06, 0.09, 0.72), UITheme.COL_GOLD_BORDER, int(round(18.0 * s)), maxi(1, int(round(s))), int(round(26.0 * s)), int(round(12.0 * s))))
 		_card_v.add_theme_constant_override("separation", int(round(6.0 * s)))
 		_poem_title_lbl.add_theme_font_size_override("font_size", int(round(16.0 * s)))
 		_poem_meta_lbl.add_theme_font_size_override("font_size", int(round(14.0 * s)))
 		_phase_lbl.add_theme_font_size_override("font_size", int(round(12.0 * s)))
 		_progress_bar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		_progress_bar.custom_minimum_size = Vector2(360.0 * s, 7.0 * s)
+		_progress_bar.custom_minimum_size = Vector2(minf(360.0 * s, desktop_meaning_w * 0.7), 7.0 * s)
 
 		_meaning_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		_meaning_panel.custom_minimum_size = Vector2(780.0 * s, 0)
+		_meaning_panel.custom_minimum_size = Vector2(desktop_card_w, 0)
 		_meaning_panel.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.06, 0.065, 0.095, 0.78), Color(0.76, 0.65, 0.44, 0.35), int(round(14.0 * s)), maxi(1, int(round(s))), int(round(20.0 * s)), int(round(8.0 * s))))
 		_meaning_head_lbl.add_theme_font_size_override("font_size", int(round(12.0 * s)))
 		_meaning_lbl.add_theme_font_size_override("font_size", int(round(15.0 * s)))
-		_meaning_lbl.custom_minimum_size = Vector2(730.0 * s, 0)
+		_meaning_lbl.custom_minimum_size = Vector2(desktop_meaning_w, 0)
 		_meaning_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 
 	# --- 4. Bottom Playback Dock ---
@@ -844,19 +854,49 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 			btn.custom_minimum_size = Vector2(0, 42.0 * s)
 			btn.add_theme_font_size_override("font_size", int(round(17.0 * s)))
 	else:
+		var dock_avail_w: float = maxf(320.0, vp.x - float(int(round(24.0 * s)) * 2))
+		var single_row_dock: bool = (dock_avail_w >= 1440.0 * s)
 		_dock_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		_dock_panel.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.05, 0.06, 0.09, 0.84), UITheme.COL_GOLD_BORDER, int(round(16.0 * s)), maxi(1, int(round(s))), int(round(16.0 * s)), int(round(10.0 * s))))
-		_dock_row1.add_theme_constant_override("separation", int(round(10.0 * s)))
-		_dock_row2.visible = false
+		_dock_panel.add_theme_stylebox_override(
+			"panel",
+			UITheme.make_box(
+				Color(0.05, 0.06, 0.09, 0.84),
+				UITheme.COL_GOLD_BORDER,
+				int(round(16.0 * s)),
+				maxi(1, int(round(s))),
+				int(round(16.0 * s)),
+				int(round((10.0 if single_row_dock else 8.0) * s))
+			)
+		)
+		_dock_vbox.add_theme_constant_override("separation", int(round(6.0 * s)))
+		_dock_row1.add_theme_constant_override("separation", int(round((10.0 if single_row_dock else 8.0) * s)))
+		_dock_row2.add_theme_constant_override("separation", int(round(8.0 * s)))
+		_dock_row2.visible = not single_row_dock
 		_dock_row3.visible = false
 
-		for b in all_dock_btns:
-			var btn: Button = b
-			_reparent_to(btn, _dock_row1)
-			btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-			btn.size_flags_stretch_ratio = 1.0
-			btn.custom_minimum_size = Vector2(138.0 * s, 44.0 * s) if btn == _play_btn else Vector2(0, 0)
-			btn.remove_theme_font_size_override("font_size")
+		if single_row_dock:
+			for b in all_dock_btns:
+				var btn: Button = b
+				_reparent_to(btn, _dock_row1)
+				btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+				btn.size_flags_stretch_ratio = 1.0
+				btn.custom_minimum_size = Vector2(138.0 * s, 44.0 * s) if btn == _play_btn else Vector2(0, 0)
+				btn.remove_theme_font_size_override("font_size")
+		else:
+			for b in [_prev_btn, _play_btn, _next_btn, _auto_btn, _shuffle_btn, _fav_btn]:
+				var btn: Button = b
+				_reparent_to(btn, _dock_row1)
+				btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+				btn.size_flags_stretch_ratio = 1.0
+				btn.custom_minimum_size = Vector2(132.0 * s, 40.0 * s) if btn == _play_btn else Vector2(0, 38.0 * s)
+				btn.remove_theme_font_size_override("font_size")
+			for b in [_meaning_btn, _author_btn, _orient_btn, _kanshi_mode_btn, _ai_create_btn]:
+				var btn: Button = b
+				_reparent_to(btn, _dock_row2)
+				btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+				btn.size_flags_stretch_ratio = 1.0
+				btn.custom_minimum_size = Vector2(0, 38.0 * s)
+				btn.remove_theme_font_size_override("font_size")
 
 	UITheme.style_accent_button(_play_btn, true, m, s)
 	UITheme.style_accent_button(_ai_create_btn, false, m, s)
