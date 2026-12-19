@@ -53,8 +53,19 @@ var _use_single_shot_audio: bool = false
 
 var _voice_player: AudioStreamPlayer
 var _http_tts: HTTPRequest
+var _http_prefetch: HTTPRequest
+var _http_aivis_init: HTTPRequest
 var _http_llm: HTTPRequest
 var _aivis_stage: int = 0 # 0=idle, 1=audio_query, 2=synthesis, 3=gemini_tts
+
+# AivisSpeech の次句先読みキャッシュ・事前初期化状態
+var _aivis_prefetch_cache: Dictionary = {} # seg_index(int) -> AudioStreamWAV
+var _prefetch_token: int = 0
+var _prefetch_in_flight_index: int = -1
+var _prefetch_stage: int = 0 # 0=idle, 1=audio_query, 2=synthesis
+var _waiting_for_prefetch_index: int = -1
+var _aivis_last_warmup_key: String = ""
+var _aivis_warmup_in_flight_key: String = ""
 
 # Keep JS callback references alive across async Web Speech events
 var _web_onend_cb: Variant = null
@@ -68,9 +79,22 @@ func _ready() -> void:
 
 	_http_tts = HTTPRequest.new()
 	_http_tts.name = "TTSHTTPRequest"
-	_http_tts.timeout = 10.0
+	# AivisSpeech は未ロード話者の初回推論や長文で 15〜20 秒以上かかるため余裕を持たせる
+	_http_tts.timeout = 60.0
 	_http_tts.request_completed.connect(_on_tts_http_completed)
 	add_child(_http_tts)
+
+	_http_prefetch = HTTPRequest.new()
+	_http_prefetch.name = "TTSPrefetchHTTPRequest"
+	_http_prefetch.timeout = 60.0
+	_http_prefetch.request_completed.connect(_on_prefetch_http_completed)
+	add_child(_http_prefetch)
+
+	_http_aivis_init = HTTPRequest.new()
+	_http_aivis_init.name = "AivisInitHTTPRequest"
+	_http_aivis_init.timeout = 45.0
+	_http_aivis_init.request_completed.connect(_on_aivis_init_completed)
+	add_child(_http_aivis_init)
 
 	_http_llm = HTTPRequest.new()
 	_http_llm.name = "LLMHTTPRequest"
@@ -204,6 +228,7 @@ func start_recital(poem: Dictionary) -> void:
 
 func _start_phase(phase: String, raw_text: String, lang_code: String) -> void:
 	_recital_token += 1
+	_clear_aivis_prefetch()
 	current_phase = phase
 	_current_lang_code = lang_code
 	_current_rate = clampf(float(AppState.settings.get("speech_rate", 0.85)), 0.5, 1.5)
@@ -360,6 +385,7 @@ func pause_recital() -> void:
 	elif _seg_state == SegState.SPEAKING or _seg_state == SegState.WAITING_HTTP:
 		if _http_tts != null:
 			_http_tts.cancel_request()
+		_clear_aivis_prefetch()
 		_aivis_stage = 0
 		_resume_needs_retrigger = true
 	_stop_native_tts()
@@ -411,6 +437,7 @@ func stop_recital() -> void:
 		_voice_player.stream_paused = false
 	if _http_tts != null:
 		_http_tts.cancel_request()
+	_clear_aivis_prefetch()
 	_stop_native_tts()
 
 
@@ -471,7 +498,63 @@ func _stop_native_tts() -> void:
 		DisplayServer.tts_stop()
 
 
+func warmup_aivis_speaker(force: bool = false) -> void:
+	if _http_aivis_init == null:
+		return
+	var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
+	var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
+	if base_url.is_empty():
+		return
+	var key := "%s|%d" % [base_url, speaker]
+	if not force and (key == _aivis_last_warmup_key or key == _aivis_warmup_in_flight_key):
+		return
+	_http_aivis_init.cancel_request()
+	_aivis_warmup_in_flight_key = key
+	# skip_reinit=true で既に読み込み済みの話者なら即座に完了させる
+	var url := "%s/initialize_speaker?speaker=%d&skip_reinit=true" % [base_url, speaker]
+	var err := _http_aivis_init.request(url, PackedStringArray(), HTTPClient.METHOD_POST, "")
+	if err != OK:
+		_aivis_warmup_in_flight_key = ""
+
+
+func _on_aivis_init_completed(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	var finished_key := _aivis_warmup_in_flight_key
+	_aivis_warmup_in_flight_key = ""
+	if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300:
+		_aivis_last_warmup_key = finished_key
+	else:
+		if _aivis_last_warmup_key == finished_key:
+			_aivis_last_warmup_key = ""
+
+
+func _clear_aivis_prefetch() -> void:
+	_aivis_prefetch_cache.clear()
+	_prefetch_in_flight_index = -1
+	_prefetch_stage = 0
+	_waiting_for_prefetch_index = -1
+	if _http_prefetch != null:
+		_http_prefetch.cancel_request()
+
+
 func _speak_aivis_segment(text: String) -> void:
+	# 先読み済みキャッシュがあれば待ち時間なしで即再生する
+	if _aivis_prefetch_cache.has(_seg_index):
+		var cached_wav: AudioStreamWAV = _aivis_prefetch_cache[_seg_index]
+		_aivis_prefetch_cache.erase(_seg_index)
+		if cached_wav != null:
+			_play_aivis_wav(cached_wav)
+			return
+
+	# ちょうど現在セグメントが先読み進行中なら二重送信せず完了を待つ
+	if _prefetch_stage > 0 and _prefetch_in_flight_index == _seg_index and _prefetch_token == _recital_token:
+		_seg_state = SegState.WAITING_HTTP
+		_waiting_for_prefetch_index = _seg_index
+		return
+
+	_request_aivis_segment_direct(text)
+
+
+func _request_aivis_segment_direct(text: String) -> void:
 	var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
 	var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
 	if base_url.is_empty():
@@ -481,13 +564,139 @@ func _speak_aivis_segment(text: String) -> void:
 	_aivis_stage = 1
 	_seg_state = SegState.WAITING_HTTP
 	_http_request_token = _recital_token
+	# audio_query は軽量なため短めのタイムアウトにし、サーバー未起動時も素早く検知する
+	_http_tts.timeout = 8.0
 	var url := "%s/audio_query?text=%s&speaker=%d" % [base_url, text.uri_encode(), speaker]
 	var err := _http_tts.request(url, PackedStringArray(), HTTPClient.METHOD_POST, "")
 	if err != OK:
 		_aivis_stage = 0
 		_fallback_to_default = true
-		AppState.status_message.emit("AivisSpeech接続失敗: デフォルトTTSに切替")
+		push_warning("[TTSManager] AivisSpeech audio_query 送信開始失敗: err=%d url=%s" % [err, url])
+		AppState.status_message.emit("AivisSpeech接続失敗（デフォルトTTSに切替）")
 		_speak_default_segment(text, _current_lang_code, _current_rate)
+
+
+func _play_aivis_wav(wav: AudioStreamWAV) -> void:
+	_voice_player.stream = wav
+	_voice_player.play()
+	_seg_state = SegState.SPEAKING
+	_seg_elapsed = 0.0
+	_seg_est_duration = maxf(0.4, wav.get_length())
+	_seg_using_voice_player = true
+	_seg_using_native_tts = false
+	# 現在句の再生中に次の句を裏で先読みする
+	_prefetch_aivis_segment(_seg_index + 1)
+
+
+func _prefetch_aivis_segment(seg_idx: int) -> void:
+	if _http_prefetch == null or not is_playing or is_paused or _fallback_to_default:
+		return
+	if _current_lang_code != "ja-JP":
+		return
+	if str(AppState.settings.get("tts_engine", "default")) != "aivis":
+		return
+	if seg_idx < 0 or seg_idx >= _segments.size():
+		return
+	if _aivis_prefetch_cache.has(seg_idx) or _prefetch_stage != 0:
+		return
+	var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
+	var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
+	if base_url.is_empty():
+		return
+	var seg: Dictionary = _segments[seg_idx]
+	var txt := str(seg.get("text", ""))
+	if txt.is_empty():
+		return
+	_prefetch_token = _recital_token
+	_prefetch_in_flight_index = seg_idx
+	_prefetch_stage = 1
+	_http_prefetch.timeout = 8.0
+	var url := "%s/audio_query?text=%s&speaker=%d" % [base_url, txt.uri_encode(), speaker]
+	var err := _http_prefetch.request(url, PackedStringArray(), HTTPClient.METHOD_POST, "")
+	if err != OK:
+		_prefetch_in_flight_index = -1
+		_prefetch_stage = 0
+
+
+func _on_prefetch_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	var target_idx := _prefetch_in_flight_index
+	var cur_stage := _prefetch_stage
+	if _prefetch_token != _recital_token or not is_playing or is_paused or target_idx < 0:
+		_prefetch_in_flight_index = -1
+		_prefetch_stage = 0
+		return
+
+	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
+		_prefetch_in_flight_index = -1
+		_prefetch_stage = 0
+		push_warning("[TTSManager] AivisSpeech 先読み失敗: seg=%d stage=%d result=%d code=%d" % [target_idx, cur_stage, result, response_code])
+		# 再生側がこの先読みを待っていた場合は通常経路で再試行する
+		if _waiting_for_prefetch_index == target_idx and _seg_index == target_idx and _seg_state == SegState.WAITING_HTTP:
+			_waiting_for_prefetch_index = -1
+			var seg: Dictionary = _segments[_seg_index]
+			_request_aivis_segment_direct(str(seg.get("text", "")))
+		return
+
+	if cur_stage == 1:
+		var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
+		var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
+		_prefetch_stage = 2
+		_http_prefetch.timeout = 60.0
+		var url := "%s/synthesis?speaker=%d" % [base_url, speaker]
+		var headers := PackedStringArray(["Content-Type: application/json"])
+		var synth_body := _apply_aivis_speed_scale(body)
+		var err := _http_prefetch.request(url, headers, HTTPClient.METHOD_POST, synth_body)
+		if err != OK:
+			_prefetch_in_flight_index = -1
+			_prefetch_stage = 0
+			if _waiting_for_prefetch_index == target_idx and _seg_index == target_idx and _seg_state == SegState.WAITING_HTTP:
+				_waiting_for_prefetch_index = -1
+				var seg: Dictionary = _segments[_seg_index]
+				_request_aivis_segment_direct(str(seg.get("text", "")))
+	elif cur_stage == 2:
+		_prefetch_in_flight_index = -1
+		_prefetch_stage = 0
+		var wav := _parse_wav_bytes(body)
+		if wav != null:
+			if _waiting_for_prefetch_index == target_idx and _seg_index == target_idx and _seg_state == SegState.WAITING_HTTP:
+				_waiting_for_prefetch_index = -1
+				_play_aivis_wav(wav)
+			else:
+				_aivis_prefetch_cache[target_idx] = wav
+		elif _waiting_for_prefetch_index == target_idx and _seg_index == target_idx and _seg_state == SegState.WAITING_HTTP:
+			_waiting_for_prefetch_index = -1
+			var seg: Dictionary = _segments[_seg_index]
+			_request_aivis_segment_direct(str(seg.get("text", "")))
+
+
+func _apply_aivis_speed_scale(query_body: PackedByteArray) -> String:
+	var raw := query_body.get_string_from_utf8()
+	var parsed: Variant = JSON.parse_string(raw)
+	if parsed is Dictionary:
+		parsed["speedScale"] = _current_rate
+		return JSON.stringify(parsed)
+	return raw
+
+
+func _format_tts_http_error(stage: int, result: int, response_code: int, body: PackedByteArray) -> String:
+	var is_gemini := (stage == 3)
+	var eng_label := "Gemini TTS" if is_gemini else "AivisSpeech"
+	var body_preview := body.get_string_from_utf8().strip_edges().left(240)
+	push_warning("[TTSManager] %s HTTP失敗: stage=%d result=%d code=%d body=%s" % [eng_label, stage, result, response_code, body_preview])
+
+	if result == HTTPRequest.RESULT_TIMEOUT:
+		if not is_gemini and stage == 1:
+			return "AivisSpeechに接続できません（起動とURLを確認してください）"
+		return "%sの音声生成がタイムアウトしました（デフォルトTTSを使用）" % eng_label
+	if result == HTTPRequest.RESULT_CANT_CONNECT or result == HTTPRequest.RESULT_CANT_RESOLVE or result == HTTPRequest.RESULT_CONNECTION_ERROR:
+		if is_gemini:
+			return "Gemini TTSに接続できませんでした（デフォルトTTSを使用）"
+		return "AivisSpeechに接続できません（起動とURLを確認してください）"
+	if result != HTTPRequest.RESULT_SUCCESS:
+		return "%s通信エラー（code:%d・デフォルトTTSを使用）" % [eng_label, result]
+	if not is_gemini and (response_code == 404 or response_code == 422):
+		return "AivisSpeechの話者設定エラー（HTTP %d・設定画面で話者を再選択してください）" % response_code
+	return "%s応答エラー（HTTP %d・デフォルトTTSを使用）" % [eng_label, response_code]
 
 
 func _start_gemini_single_shot(api_key: String) -> void:
@@ -497,6 +706,7 @@ func _start_gemini_single_shot(api_key: String) -> void:
 	_aivis_stage = 3
 	_seg_state = SegState.WAITING_HTTP
 	_http_request_token = _recital_token
+	_http_tts.timeout = 30.0
 	var url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
 	var body := JSON.stringify({
 		"contents": [{"parts": [{"text": prompt_text}]}],
@@ -526,36 +736,39 @@ func _on_tts_http_completed(result: int, response_code: int, _headers: PackedStr
 		var was_stage := _aivis_stage
 		_aivis_stage = 0
 		if was_stage > 0:
-			AppState.status_message.emit("外部TTSに接続できませんでした（デフォルトTTSを使用）")
+			var msg := _format_tts_http_error(was_stage, result, response_code, body)
+			AppState.status_message.emit(msg)
 			_use_single_shot_audio = false
 			_fallback_to_default = true
+			_clear_aivis_prefetch()
 			_begin_current_segment()
 		return
 
 	if _aivis_stage == 1:
-		# Got audio_query JSON -> call /synthesis
+		# Got audio_query JSON -> speedScale を反映して /synthesis を呼ぶ
 		var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
 		var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
 		_aivis_stage = 2
+		# synthesis は初回モデル読み込みを含め時間がかかるため十分なタイムアウトを確保する
+		_http_tts.timeout = 60.0
 		var url := "%s/synthesis?speaker=%d" % [base_url, speaker]
 		var headers := PackedStringArray(["Content-Type: application/json"])
-		var err := _http_tts.request(url, headers, HTTPClient.METHOD_POST, body.get_string_from_utf8())
+		var synth_body := _apply_aivis_speed_scale(body)
+		var err := _http_tts.request(url, headers, HTTPClient.METHOD_POST, synth_body)
 		if err != OK:
 			_aivis_stage = 0
 			_fallback_to_default = true
+			push_warning("[TTSManager] AivisSpeech synthesis 送信開始失敗: err=%d url=%s" % [err, url])
+			AppState.status_message.emit("AivisSpeech音声合成の開始に失敗しました（デフォルトTTSを使用）")
 			_begin_current_segment()
 	elif _aivis_stage == 2:
 		_aivis_stage = 0
 		var wav := _parse_wav_bytes(body)
 		if wav != null:
-			_voice_player.stream = wav
-			_voice_player.play()
-			_seg_state = SegState.SPEAKING
-			_seg_elapsed = 0.0
-			_seg_est_duration = maxf(0.4, wav.get_length())
-			_seg_using_voice_player = true
-			_seg_using_native_tts = false
+			_play_aivis_wav(wav)
 		else:
+			push_warning("[TTSManager] AivisSpeech WAV解析失敗: bytes=%d" % body.size())
+			AppState.status_message.emit("AivisSpeech音声データの解析に失敗しました（デフォルトTTSを使用）")
 			_fallback_to_default = true
 			_begin_current_segment()
 	elif _aivis_stage == 3:
@@ -589,23 +802,42 @@ func _on_tts_http_completed(result: int, response_code: int, _headers: PackedStr
 func _parse_wav_bytes(bytes: PackedByteArray) -> AudioStreamWAV:
 	if bytes.size() < 44:
 		return null
-	var channels := bytes.decode_u16(22)
-	var sample_rate := bytes.decode_u32(24)
-	var bits := bytes.decode_u16(34)
-	# Find "data" chunk
+	if bytes.slice(0, 4).get_string_from_ascii() != "RIFF" or bytes.slice(8, 12).get_string_from_ascii() != "WAVE":
+		return null
+	var channels := 1
+	var sample_rate := 24000
+	var bits := 16
+	var has_fmt := false
+	var pcm_data := PackedByteArray()
+	var has_data := false
+
 	var pos := 12
-	while pos + 8 < bytes.size():
+	while pos + 8 <= bytes.size():
 		var chunk_id := bytes.slice(pos, pos + 4).get_string_from_ascii()
 		var chunk_size := bytes.decode_u32(pos + 4)
-		if chunk_id == "data":
-			var wav := AudioStreamWAV.new()
-			wav.format = AudioStreamWAV.FORMAT_16_BITS if bits == 16 else AudioStreamWAV.FORMAT_8_BITS
-			wav.mix_rate = sample_rate
-			wav.stereo = (channels == 2)
-			wav.data = bytes.slice(pos + 8, mini(bytes.size(), pos + 8 + chunk_size))
-			return wav
-		pos += 8 + chunk_size
-	return null
+		var data_start := pos + 8
+		var data_end := mini(bytes.size(), data_start + chunk_size)
+		if chunk_id == "fmt " and data_start + 16 <= bytes.size():
+			channels = bytes.decode_u16(data_start + 2)
+			sample_rate = bytes.decode_u32(data_start + 4)
+			bits = bytes.decode_u16(data_start + 14)
+			has_fmt = true
+		elif chunk_id == "data":
+			pcm_data = bytes.slice(data_start, data_end)
+			has_data = true
+		if has_fmt and has_data:
+			break
+		# RIFF 仕様に従い奇数サイズのチャンクは 1 バイトパディングをスキップする
+		pos = data_start + chunk_size + (chunk_size & 1)
+
+	if not has_fmt or not has_data or pcm_data.is_empty():
+		return null
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS if bits == 16 else AudioStreamWAV.FORMAT_8_BITS
+	wav.mix_rate = sample_rate
+	wav.stereo = (channels == 2)
+	wav.data = pcm_data
+	return wav
 
 
 # -------------------------------------------------------------------------

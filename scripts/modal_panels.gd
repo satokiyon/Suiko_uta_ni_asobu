@@ -2,6 +2,7 @@ extends Control
 ## Modal overlays for Filtering & Poem List, Author Bio, 20-Track BGM Selector, and TTS/API Settings.
 
 signal modal_closed
+signal tts_settings_changed_on_close
 signal poem_picked_from_list(index: int)
 signal realtime_create_requested
 
@@ -81,6 +82,7 @@ var _aivis_speakers: Array[Dictionary] = [] # [{"id": int, "label": String}]
 var _aivis_speakers_loaded: bool = false
 var _aivis_speakers_loading: bool = false
 var _aivis_last_fetched_url: String = ""
+var _tts_settings_dirty: bool = false
 var _gemini_key_edit: LineEdit
 var _settings_note_lbl: Label
 var _settings_rt_btn: Button
@@ -112,7 +114,7 @@ func _ready() -> void:
 	center.add_child(_settings_modal)
 
 	_aivis_speakers_http = HTTPRequest.new()
-	_aivis_speakers_http.timeout = 3.0
+	_aivis_speakers_http.timeout = 8.0
 	_aivis_speakers_http.request_completed.connect(_on_aivis_speakers_completed)
 	add_child(_aivis_speakers_http)
 
@@ -258,12 +260,16 @@ func _on_backdrop_input(event: InputEvent) -> void:
 
 
 func close_all() -> void:
+	var should_restart_tts := _tts_settings_dirty
+	_tts_settings_dirty = false
 	visible = false
 	_filter_modal.visible = false
 	_author_modal.visible = false
 	_bgm_modal.visible = false
 	_settings_modal.visible = false
 	modal_closed.emit()
+	if should_restart_tts:
+		tts_settings_changed_on_close.emit()
 
 
 func open_filter() -> void:
@@ -297,6 +303,7 @@ func open_bgm() -> void:
 
 func open_settings() -> void:
 	_hide_all_modals()
+	_tts_settings_dirty = false
 	_sync_settings_ui()
 	_settings_modal.visible = true
 	visible = true
@@ -886,7 +893,11 @@ func _build_settings_modal() -> PanelContainer:
 	_tts_engine_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tts_engine_opt.item_selected.connect(func(idx: int) -> void:
 		var vals := ["default", "aivis", "gemini"]
-		AppState.update_setting("tts_engine", vals[clampi(idx, 0, 2)])
+		var chosen: String = vals[clampi(idx, 0, 2)]
+		AppState.update_setting("tts_engine", chosen)
+		_tts_settings_dirty = true
+		if chosen == "aivis":
+			TTSManager.warmup_aivis_speaker()
 	)
 	r1.add_child(_tts_engine_opt)
 	v.add_child(r1)
@@ -901,6 +912,7 @@ func _build_settings_modal() -> PanelContainer:
 	_kanshi_lang_opt.item_selected.connect(func(idx: int) -> void:
 		var vals := ["ja", "zh", "zh_ja"]
 		AppState.update_setting("kanshi_lang", vals[clampi(idx, 0, 2)])
+		_tts_settings_dirty = true
 	)
 	r2.add_child(_kanshi_lang_opt)
 	v.add_child(r2)
@@ -1083,6 +1095,7 @@ func _build_settings_modal() -> PanelContainer:
 	_aivis_url_edit.placeholder_text = "http://127.0.0.1:10101"
 	_aivis_url_edit.text_changed.connect(func(txt: String) -> void:
 		AppState.update_setting("aivis_url", txt)
+		_tts_settings_dirty = true
 	)
 	_aivis_url_edit.text_submitted.connect(func(_txt: String) -> void:
 		_fetch_aivis_speakers()
@@ -1106,6 +1119,9 @@ func _build_settings_modal() -> PanelContainer:
 		var meta: Variant = _aivis_spk_opt.get_item_metadata(idx)
 		if meta is int:
 			AppState.update_setting("aivis_speaker", int(meta))
+			_tts_settings_dirty = true
+			if str(AppState.settings.get("tts_engine", "default")) == "aivis":
+				TTSManager.warmup_aivis_speaker()
 	)
 	spk_box.add_child(_aivis_spk_opt)
 
@@ -1310,6 +1326,9 @@ func _on_aivis_speakers_completed(result: int, response_code: int, _headers: Pac
 	_aivis_speakers = list
 	_aivis_speakers_loaded = not list.is_empty()
 	_rebuild_aivis_speaker_dropdown()
+	# AivisSpeech 選択中であれば話者一覧取得成功時に裏で話者モデルを事前ロードしておく
+	if _aivis_speakers_loaded and str(AppState.settings.get("tts_engine", "default")) == "aivis":
+		TTSManager.warmup_aivis_speaker()
 
 
 func _rebuild_aivis_speaker_dropdown() -> void:

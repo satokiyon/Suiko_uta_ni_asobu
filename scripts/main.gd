@@ -580,6 +580,7 @@ func _build_modals() -> void:
 	_modals.poem_picked_from_list.connect(func(idx: int) -> void:
 		AppState.select_index(idx)
 	)
+	_modals.tts_settings_changed_on_close.connect(_on_tts_settings_changed_on_close)
 	_modals.realtime_create_requested.connect(_on_realtime_create_requested)
 	modal_layer.add_child(_modals)
 
@@ -1056,6 +1057,16 @@ func _sync_dock_labels() -> void:
 func _on_settings_changed() -> void:
 	_sync_dock_labels()
 	_display_poem(AppState.get_current_poem(), false)
+
+
+func _on_tts_settings_changed_on_close() -> void:
+	if _in_title:
+		return
+	var poem := AppState.get_current_poem()
+	if poem.is_empty():
+		return
+	TTSManager.start_recital(poem)
+	_sync_dock_labels()
 
 
 func _on_play_pause_pressed() -> void:
