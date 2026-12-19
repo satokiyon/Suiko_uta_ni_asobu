@@ -184,9 +184,31 @@ python tools/audit_tts_readings.py --audit-aivis --include-meaning
 
 ## 6. ビルド・エクスポートと動作確認
 
-- **エクスポート設定**: `export_presets.cfg` は `.gitignore` 対象となっているため、各自の環境で Godot エディタの「プロジェクト > エクスポート」から Windows / Web などのプリセットを構成してビルドしてください。
-- **任意の解像度での起動確認**:
-  PC 版は通常ウィンドウ最大化（または前回保存した表示モード）で起動しますが、実行ファイルや Godot CLI に `--windowed --resolution 1280x720` や `--windowed --resolution 720x1280` などの CLI 引数を渡すことで自動ウィンドウ調整を上書きし、デスクトップ横長・モバイル縦長レイアウトの動作やスクリーンショット撮影を再現できます。
+### エクスポート設定と機密情報の分離
+- **非機密プリセット（`export_presets.cfg`）**: Windows Desktop / Web / Android 向けの共通設定（出力パス、パッケージID `jp.satokiyon.suikonoutaasobi`、権限、アイコン、バージョン等）を含み、Git で管理されています。
+- **機密情報（`.godot/export_credentials.cfg`）**: Godot 4.8 では Android キーストアのパス・エイリアス・パスワード等の認証情報が `.godot/export_credentials.cfg` に自動分離されます（`.godot/` は `.gitignore` 対象のため Git にはコミットされません）。
+
+### Godot GUI からの手動ビルド手順
+1. Godot 4.8 エディタで `project.godot` を開き、上部メニューの **「プロジェクト」→「エクスポート...」** を開きます。
+2. 対象プリセット（**Windows Desktop** / **Web** / **Android**）を選択します。
+   - **Windows Desktop**: `export/windows/酔虎詩に遊ぶ.exe`（および `.pck`）を出力します。
+   - **Web**: `export/web/index.html` 一式（Thread Support 無効で汎用静的ホスティング対応）を出力します。
+   - **Android**: `export/android/酔虎詩に遊ぶ.apk`（arm64-v8a / 署名済み）を出力します。
+3. **「プロジェクトをエクスポート...」** をクリックし、リリースビルドを作成する場合は **「デバッグ付きでエクスポート」のチェックを外して** 保存します。
+
+> [!NOTE]
+> **別環境で初めて Android ビルドを行う場合**
+> 「プロジェクト > エクスポート > Android」の「キーストア」項目（リリース／デバッグ）に、ローカルのキーストアファイル・エイリアス・パスワードを再設定してください（設定は `.godot/export_credentials.cfg` にローカル保存されます）。
+> また、初回エクスポート前に `export/windows`・`export/web`・`export/android` フォルダが存在しない場合は作成してください。
+
+### 次回バージョンアップ時に更新する箇所
+- `project.godot`: `application/config/version`
+- `export_presets.cfg`（または Godot GUI のエクスポート設定）:
+  - **Windows Desktop**: `application/file_version`・`application/product_version`
+  - **Android**: `version/code`（整数をインクリメント）・`version/name`
+
+### 任意の解像度での起動確認
+- PC 版は通常ウィンドウ最大化（または前回保存した表示モード）で起動しますが、実行ファイルや Godot CLI に `--windowed --resolution 1280x720` や `--windowed --resolution 720x1280` などの CLI 引数を渡すことで自動ウィンドウ調整を上書きし、デスクトップ横長・モバイル縦長レイアウトの動作やスクリーンショット撮影を再現できます。
   ```powershell
   .\酔虎詩に遊ぶ.exe --windowed --resolution 1280x720 --position 60,60
   ```

@@ -7,7 +7,6 @@
 # Imported textures and samples from Godot 3 (念のため)
 .import/
 export.cfg
-export_presets.cfg
 
 # Mono-specific ignores
 .mono/
