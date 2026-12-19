@@ -295,7 +295,7 @@ func open_bgm() -> void:
 	_hide_all_modals()
 	_refresh_bgm_buttons()
 	_bgm_vol_slider.value = float(AppState.settings.get("bgm_volume", 0.5))
-	_sfx_vol_slider.value = float(AppState.settings.get("sfx_volume", 0.2))
+	_sfx_vol_slider.value = float(AppState.settings.get("sfx_volume", 0.5))
 	_bgm_mute_btn.text = "BGMミュート解除" if AudioManager.bgm_muted else "BGMを一時ミュート"
 	_bgm_modal.visible = true
 	visible = true
@@ -758,10 +758,10 @@ func _build_author_modal() -> PanelContainer:
 
 
 # -------------------------------------------------------------------------
-# 3. 20-Track BGM Selector Modal
+# 3. BGM Selector Modal
 # -------------------------------------------------------------------------
 func _build_bgm_modal() -> PanelContainer:
-	var shell := _make_modal_shell("BGM選択（全20曲・自然フェードイン／アウト）", Vector2(820, 520))
+	var shell := _make_modal_shell("BGM選択（全%d曲・自然フェードイン／アウト）" % AudioManager.BGM_TRACKS.size(), Vector2(820, 520))
 	var panel: PanelContainer = shell["panel"]
 	var body: VBoxContainer = shell["body"]
 

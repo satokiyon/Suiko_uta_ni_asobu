@@ -1,29 +1,17 @@
 extends Node
-## Manages 20 relaxing Japanese ambient BGM tracks with natural fade-in/fade-out loops and subtle SFX.
+## Manages 8 sleep-friendly Japanese ambient BGM tracks with baked fade-in/fade-out loops and subtle SFX.
 
 signal bgm_changed(index: int, track_name: String)
 
 const BGM_TRACKS := [
-	{"id": 0,  "name": "月下の琴",       "desc": "静かな月夜に響く琴の調べ",       "path": "res://assets/audio/bgm_01.ogg"},
-	{"id": 1,  "name": "霧の尺八",       "desc": "深い山霧と尺八の余韻",           "path": "res://assets/audio/bgm_02.ogg"},
-	{"id": 2,  "name": "雨夜の琵琶",     "desc": "しとしと降る雨と琵琶の音色",     "path": "res://assets/audio/bgm_03.ogg"},
-	{"id": 3,  "name": "禅庭の調べ",     "desc": "せせらぎと風鈴の安らぎ",         "path": "res://assets/audio/bgm_04.ogg"},
-	{"id": 4,  "name": "春雨の琴",       "desc": "平調子の琴と穏やかな春雨",       "path": "res://assets/audio/bgm_05.ogg"},
-	{"id": 5,  "name": "渓流と笛",       "desc": "清らかな渓流に添う横笛",         "path": "res://assets/audio/bgm_06.ogg"},
-	{"id": 6,  "name": "古寺の鐘",       "desc": "夕暮れの風と遠く響く梵鐘",       "path": "res://assets/audio/bgm_07.ogg"},
-	{"id": 7,  "name": "雲井の風",       "desc": "雲井調子の琴と涼やかな風",       "path": "res://assets/audio/bgm_08.ogg"},
-	{"id": 8,  "name": "桜川の調べ",     "desc": "花いかだ流れる川辺の旋律",       "path": "res://assets/audio/bgm_09.ogg"},
-	{"id": 9,  "name": "夜雨の尺八",     "desc": "陰音階の尺八と静かな夜雨",       "path": "res://assets/audio/bgm_10.ogg"},
-	{"id": 10, "name": "夏木立の縁側",   "desc": "遠い蝉の声と涼やかな琴",         "path": "res://assets/audio/bgm_11.ogg"},
-	{"id": 11, "name": "月波の響き",     "desc": "月明かりの波音と澄んだ鐘",       "path": "res://assets/audio/bgm_12.ogg"},
-	{"id": 12, "name": "幽谷の霧",       "desc": "岩戸音階の笛と幽玄の風",         "path": "res://assets/audio/bgm_13.ogg"},
-	{"id": 13, "name": "紅葉の軒端",     "desc": "秋雨の軒先に響く琴の音",         "path": "res://assets/audio/bgm_14.ogg"},
-	{"id": 14, "name": "朝露の庭",       "desc": "朝のせせらぎと清らかな鐘",       "path": "res://assets/audio/bgm_15.ogg"},
-	{"id": 15, "name": "冬の海鳴り",     "desc": "遠い冬波と物憂げな琴",           "path": "res://assets/audio/bgm_16.ogg"},
-	{"id": 16, "name": "雪夜の灯火",     "desc": "雪降る夜の風と温かな笛",         "path": "res://assets/audio/bgm_17.ogg"},
-	{"id": 17, "name": "梅雨の禅堂",     "desc": "雨音に包まれる古寺の響き",       "path": "res://assets/audio/bgm_18.ogg"},
-	{"id": 18, "name": "酔虎の微睡み",   "desc": "竹林の風とほろ酔いの琴",         "path": "res://assets/audio/bgm_19.ogg"},
-	{"id": 19, "name": "暁の水平線",     "desc": "夜明けの波音と希望の笛",         "path": "res://assets/audio/bgm_20.ogg"},
+	{"id": 0, "name": "月下の琴",       "desc": "静かな月夜に遠く響く琴と柔らかな夜風",     "path": "res://assets/audio/bgm_01.ogg"},
+	{"id": 1, "name": "夜雨の尺八",     "desc": "しとしと降る夜雨と深い息づかいの尺八",     "path": "res://assets/audio/bgm_02.ogg"},
+	{"id": 2, "name": "禅庭のせせらぎ", "desc": "夜のせせらぎと遠く微かな水琴窟の響き",     "path": "res://assets/audio/bgm_03.ogg"},
+	{"id": 3, "name": "古寺の遠鐘",     "desc": "夕闇の風と遠くかすかに溶ける梵鐘の余韻",   "path": "res://assets/audio/bgm_04.ogg"},
+	{"id": 4, "name": "春雨の縁側",     "desc": "穏やかな春雨と遠く微かな琵琶の余韻",       "path": "res://assets/audio/bgm_05.ogg"},
+	{"id": 5, "name": "幽谷の横笛",     "desc": "深い山霧と夢うつつに漂う横笛の調べ",       "path": "res://assets/audio/bgm_06.ogg"},
+	{"id": 6, "name": "雪夜の灯火",     "desc": "音もなく降る雪夜と温かな和の残響",         "path": "res://assets/audio/bgm_07.ogg"},
+	{"id": 7, "name": "月波の微睡み",   "desc": "穏やかな夜の波音とまどろみの調べ",         "path": "res://assets/audio/bgm_08.ogg"},
 ]
 
 var _bgm_player_a: AudioStreamPlayer
@@ -34,7 +22,7 @@ var _sfx_cache: Dictionary = {}
 
 var current_bgm_index: int = 0
 var bgm_volume: float = 0.5
-var sfx_volume: float = 0.2
+var sfx_volume: float = 0.5
 var bgm_muted: bool = false
 var _audio_unlocked: bool = false
 var _fade_tween: Tween
@@ -72,7 +60,7 @@ func _ready() -> void:
 		return
 	current_bgm_index = int(AppState.settings.get("bgm_index", 0))
 	bgm_volume = float(AppState.settings.get("bgm_volume", 0.5))
-	sfx_volume = float(AppState.settings.get("sfx_volume", 0.2))
+	sfx_volume = float(AppState.settings.get("sfx_volume", 0.5))
 	AppState.settings_changed.connect(_on_settings_changed)
 	play_bgm(current_bgm_index, 1.5)
 
@@ -89,7 +77,7 @@ func _input(event: InputEvent) -> void:
 
 func _on_settings_changed() -> void:
 	var new_vol := float(AppState.settings.get("bgm_volume", 0.5))
-	var new_sfx := float(AppState.settings.get("sfx_volume", 0.2))
+	var new_sfx := float(AppState.settings.get("sfx_volume", 0.5))
 	var new_idx := int(AppState.settings.get("bgm_index", 0))
 	bgm_volume = new_vol
 	sfx_volume = new_sfx
@@ -152,17 +140,15 @@ func play_bgm(index: int, fade_sec: float = 1.6) -> void:
 
 
 func _on_bgm_finished(was_a: bool) -> void:
-	# Track already has baked 2.5s fade-out and 2.5s fade-in; seamlessly restart with gentle swell
+	# 各トラックに冒頭4秒フェードイン・末尾5秒フェードアウトが焼き込み済みのため、そのまま目標音量で自然にループ再開する
 	if was_a != _active_is_a:
 		return
 	if bgm_muted:
 		return
 	var p := _get_active_player()
 	if p != null and p.stream != null:
-		p.volume_db = -24.0
+		p.volume_db = _linear_to_db_clamped(bgm_volume)
 		p.play()
-		var tw := create_tween()
-		tw.tween_property(p, "volume_db", _linear_to_db_clamped(bgm_volume), 1.8).set_trans(Tween.TRANS_SINE)
 
 
 func toggle_mute() -> bool:

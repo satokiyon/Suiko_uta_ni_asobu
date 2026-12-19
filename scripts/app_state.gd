@@ -83,7 +83,7 @@ const DEFAULT_SETTINGS := {
 	"gemini_api_key": "",
 	"bgm_index": 0,
 	"bgm_volume": 0.5,
-	"sfx_volume": 0.2,
+	"sfx_volume": 0.5,
 	"window_mode": "maximized", # "maximized", "fullscreen", or "windowed" (PC desktop only)
 }
 
@@ -171,9 +171,9 @@ func _hydrate_from_storage() -> void:
 			if saved_settings.has(key):
 				settings[key] = saved_settings[key]
 	# Clamp numeric fields safely
-	settings["bgm_index"] = clampi(int(_finite_float(settings.get("bgm_index"), 0.0)), 0, 19)
+	settings["bgm_index"] = clampi(int(_finite_float(settings.get("bgm_index"), 0.0)), 0, AudioManager.BGM_TRACKS.size() - 1)
 	settings["bgm_volume"] = clampf(_finite_float(settings.get("bgm_volume"), 0.5), 0.0, 1.0)
-	settings["sfx_volume"] = clampf(_finite_float(settings.get("sfx_volume"), 0.2), 0.0, 1.0)
+	settings["sfx_volume"] = clampf(_finite_float(settings.get("sfx_volume"), 0.5), 0.0, 1.0)
 	settings["speech_rate"] = clampf(_finite_float(settings.get("speech_rate"), 0.85), 0.5, 1.5)
 	settings["poem_interval"] = clampf(_finite_float(settings.get("poem_interval"), 7.0), 2.0, 20.0)
 	settings["aivis_speaker"] = int(_finite_float(settings.get("aivis_speaker"), 888753760.0))

@@ -43,7 +43,7 @@ Suiko_uta_ni_asobu/
 │   ├── storage.gd           # Autoload: 設定・お気に入りの永続化ラッパー
 │   └── gamepad.gd           # Autoload: ゲームパッド入力サポート
 ├── assets/
-│   ├── audio/               # bgm_01.ogg〜bgm_20.ogg、sfx_*.wav (4種)
+│   ├── audio/               # bgm_01.ogg〜bgm_08.ogg（厳選8曲）、sfx_*.wav (4種)
 │   ├── backgrounds/         # 水墨画風背景画像 (12種)
 │   ├── data/                # poems_classic.json / poems_creative.json / authors.json
 │   ├── fonts/               # 詩歌用フォント 6種・UI/記号フォールバックフォント・ライセンス
