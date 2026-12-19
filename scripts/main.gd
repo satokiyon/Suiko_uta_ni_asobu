@@ -1051,7 +1051,7 @@ func _sync_dock_labels() -> void:
 		else:
 			_kanshi_mode_btn.text = "書き下し: OFF"
 
-	_ai_create_btn.visible = AppState.has_mode("creative")
+	_ai_create_btn.visible = true
 
 
 func _on_settings_changed() -> void:
