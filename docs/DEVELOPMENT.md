@@ -198,7 +198,7 @@ python tools/audit_tts_readings.py --audit-aivis --include-meaning
 2. 対象プリセット（**Windows Desktop** / **Web** / **Android**）を選択します。
    - **Windows Desktop**: `export/windows/酔虎詩に遊ぶ.exe`（`.pck` 埋め込み単一実行ファイル）を出力します。
    - **Web**: `export/web/index.html` 一式（PWA 対応・Thread Support 無効で汎用静的ホスティング対応）を出力します。
-   - **Android**: `export/android/酔虎詩に遊ぶ.apk`（Gradle ビルド・`arm64-v8a` / `x86_64` 対応・署名済み）を出力します。
+   - **Android**: `export/android/酔虎詩に遊ぶ.aab`（Google Play 提出用 Gradle AAB ビルド・`arm64-v8a` / `x86_64` 対応・署名済み）を出力します。
 3. **「プロジェクトをエクスポート...」** をクリックし、リリースビルドを作成する場合は **「デバッグ付きでエクスポート」のチェックを外して** 保存します。
 
 > [!NOTE]

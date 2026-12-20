@@ -6,7 +6,8 @@
 
 - **公式サイト・簡易マニュアル（GitHub Pages）**: https://satokiyon.github.io/Suiko_uta_ni_asobu/
 - **Web 版を今すぐ開く**: https://satokiyon.github.io/Suiko_uta_ni_asobu/play/
-- **最新リリース（Windows / Web / Android）**: https://github.com/satokiyon/Suiko_uta_ni_asobu/releases/latest
+- **Android 版（Google Play）**: [酔虎詩に遊ぶ - Google Play のアプリ](https://play.google.com/store/apps/details?id=jp.satokiyon.suikonoutaasobi)
+- **最新リリース（Windows / Web）**: https://github.com/satokiyon/Suiko_uta_ni_asobu/releases/latest
 - **プライバシーポリシー**: https://satokiyon.github.io/Suiko_uta_ni_asobu/privacy/
 
 ---
@@ -70,6 +71,9 @@
 ---
 
 ## 動作環境・実行方法
+
+### Android 版（Google Play）
+- [酔虎詩に遊ぶ - Google Play のアプリ](https://play.google.com/store/apps/details?id=jp.satokiyon.suikonoutaasobi) からインストールできます。
 
 ### Windows 実行ファイルで起動する場合
 1. 配布 ZIP を任意のフォルダに展開します。
