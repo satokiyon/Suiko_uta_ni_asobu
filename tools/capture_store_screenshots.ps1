@@ -1,4 +1,4 @@
-﻿# Google Play ストア掲載用 縦長スクリーンショット（1080x1920）自動撮影ランナー
+# Google Play ストア掲載用 縦長スクリーンショット（1080x1920）自動撮影ランナー
 $ErrorActionPreference = "Stop"
 
 $projDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
