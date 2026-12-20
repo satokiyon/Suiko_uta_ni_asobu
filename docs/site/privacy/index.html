@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>プライバシーポリシー / Privacy Policy — 酔虎詩に遊ぶ</title>
+  <meta name="description" content="アプリケーション「酔虎詩に遊ぶ」（jp.satokiyon.suikonoutaasobi）のプライバシーポリシー（日本語・英語）。">
+  <link rel="icon" type="image/png" href="../assets/app_icon.png">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../">
+        <img src="../assets/app_icon.png" alt="酔虎詩に遊ぶ アイコン">
+        <span>酔虎詩に遊ぶ</span>
+      </a>
+      <nav class="nav-links" aria-label="メインナビゲーション">
+        <a href="../">トップ</a>
+        <a href="../#manual">簡易マニュアル</a>
+        <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu/releases" target="_blank" rel="noopener noreferrer">リリース</a>
+        <a href="./" aria-current="page">プライバシーポリシー</a>
+        <a class="nav-cta" href="../play/">Web版を開く</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="policy-hero">
+    <div class="container">
+      <h1>プライバシーポリシー / Privacy Policy</h1>
+      <p class="policy-meta">
+        対象アプリ: 酔虎詩に遊ぶ（パッケージ ID: <code>jp.satokiyon.suikonoutaasobi</code>） ／ 開発者: <strong>satokiyon</strong> ／ 最終更新日: 2026-12-20
+      </p>
+      <div class="lang-switch">
+        <a href="#ja">日本語版を読む</a>
+        <a href="#en">Read in English</a>
+      </div>
+    </div>
+  </div>
+
+  <main>
+    <section>
+      <div class="container">
+        <article class="policy-article">
+          <!-- 日本語版 -->
+          <div id="ja">
+            <h2>1. 基本方針</h2>
+            <p>
+              本プライバシーポリシーは、<strong>satokiyon</strong>（以下「開発者」）が提供するアプリケーション「<strong>酔虎詩に遊ぶ</strong>」（Android パッケージ ID: <code>jp.satokiyon.suikonoutaasobi</code>、ならびに Windows 版・Web 版を含む、以下「本アプリ」）における利用者情報の取り扱いについて定めるものです。
+            </p>
+            <p>
+              開発者は利用者のプライバシーを尊重し、本アプリにおいて<strong>個人を特定できる情報、利用履歴、アクセス解析データ、クラッシュレポート、広告識別子を開発者のサーバーへ収集・送信することは一切ありません</strong>。本アプリには広告配信 SDK や第三者アナリティクス SDK は組み込まれていません。
+            </p>
+
+            <h2>2. 端末内に保存されるデータ</h2>
+            <p>本アプリは、利用者の利便性向上のため以下の設定データを端末内に保存します。</p>
+            <ul>
+              <li><strong>一般設定・お気に入り情報</strong>: 音量、BGM 選択、ミュート状態、音声朗読（TTS）設定、フォント・縦書き／書き下し表示設定、絞り込み条件、お気に入り登録データ等。これらは端末内のアプリ専用領域（Web 版ではブラウザの <code>localStorage</code>）に保存されます。Android 版では OS 標準のアプリデータバックアップ機能の対象となる場合があります。</li>
+              <li><strong>Gemini API キー（任意機能）</strong>: 利用者が任意で入力した Gemini API キーは、一般設定ファイルとは分離し、各プラットフォームの保護ストレージ（Android / iOS のアプリ専用サンドボックス暗号化領域、Windows DPAPI、macOS Keychain、Linux Secret Service）に暗号化保存されます。Web 版ではデフォルトでセッション中のみメモリ保持とし、利用者が明示的に保存を ON にした場合のみブラウザ内の Web Crypto API（非抽出鍵）＋ IndexedDB へ暗号化保存されます。保存された API キーはアプリ内の設定画面からいつでも削除できます。</li>
+            </ul>
+
+            <h2>3. 第三者サービスへの外部通信（任意機能利用時のみ）</h2>
+            <p>
+              標準の詩歌鑑賞・OS 標準 TTS 朗読は外部サーバーへデータを送信しません。以下の任意機能を利用者が有効化して使用した場合にのみ、該当する外部またはユーザー指定エンドポイントへ直接通信が発生します。
+            </p>
+            <ul>
+              <li><strong>Google Gemini API（<code>generativelanguage.googleapis.com</code>）</strong>: 利用者がご自身の Gemini API キーを設定し、Gemini TTS による音声朗読または AI リアルタイム創作詩生成を利用した場合、朗読対象テキスト・生成リクエスト・API キーが利用者の端末から Google の API へ直接送信されます。Google におけるデータの取り扱いは、<a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google プライバシーポリシー</a>および<a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API 利用規約</a>に従います。</li>
+              <li><strong>AivisSpeech 等のユーザー指定 TTS サーバー</strong>: 利用者が AivisSpeech 連携を選択した場合、設定されたエンドポイント（既定値: ローカルの <code>http://127.0.0.1:10101</code>）へ朗読テキストを送信します。</li>
+            </ul>
+
+            <h2>4. アプリが使用する権限（Android）</h2>
+            <p>Android 版の本アプリが要求する権限は以下の最小限の通信権限のみです。</p>
+            <ul>
+              <li><code>android.permission.INTERNET</code>: 上記の任意機能（Gemini API / ユーザー指定 TTS サーバー連携）での通信に使用します。</li>
+              <li><code>android.permission.ACCESS_NETWORK_STATE</code>: ネットワーク接続状態の判定に使用します。</li>
+            </ul>
+            <p>
+              カメラ、マイク、位置情報、連絡先、通話履歴、写真・メディア・外部ストレージ等へのアクセス権限は一切要求しません。
+            </p>
+
+            <h2>5. 子どものプライバシー</h2>
+            <p>
+              本アプリは開発者側へ個人情報を一切収集しないため、13 歳未満の児童から意図的に個人情報を収集することはありません。
+            </p>
+
+            <h2>6. プライバシーポリシーの変更</h2>
+            <p>
+              機能追加や法令・プラットフォーム要件の変更に伴い、本プライバシーポリシーを改定することがあります。改定後の内容は本ページに掲載した時点で効力を生じるものとします。
+            </p>
+
+            <h2>7. お問い合わせ先</h2>
+            <p>
+              本プライバシーポリシーや本アプリのデータ取り扱いに関するお問い合わせは、以下の窓口までご連絡ください。
+            </p>
+            <ul>
+              <li><strong>開発者</strong>: satokiyon</li>
+              <li><strong>お問い合わせ（GitHub Issues）</strong>: <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu/issues" target="_blank" rel="noopener noreferrer">https://github.com/satokiyon/Suiko_uta_ni_asobu/issues</a></li>
+              <li><strong>セキュリティ上の問題報告（非公開）</strong>: <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu/security/advisories" target="_blank" rel="noopener noreferrer">https://github.com/satokiyon/Suiko_uta_ni_asobu/security/advisories</a></li>
+            </ul>
+          </div>
+
+          <hr class="policy-divider">
+
+          <!-- English Version -->
+          <div id="en" lang="en">
+            <h2>1. Overview (English)</h2>
+            <p>
+              This Privacy Policy describes how <strong>satokiyon</strong> ("the Developer") handles user data in the application <strong>"Suiko_uta_ni_asobu" (酔虎詩に遊ぶ)</strong> (Android Package ID: <code>jp.satokiyon.suikonoutaasobi</code>, as well as the Windows and Web editions; collectively, "the App").
+            </p>
+            <p>
+              The Developer respects your privacy. The App <strong>does not collect, store, or transmit any personally identifiable information, usage analytics, crash logs, or advertising IDs to the Developer's servers</strong>. The App contains no advertising SDKs and no third-party tracking or analytics SDKs.
+            </p>
+
+            <h2>2. Data Stored Locally on Your Device</h2>
+            <ul>
+              <li><strong>General Preferences &amp; Favorites</strong>: Volume, BGM selection, mute state, TTS settings, font/layout preferences, filter states, and favorite poems are stored locally in the app's private storage (or browser <code>localStorage</code> on the Web edition). On Android, standard OS app backup may include these local preferences.</li>
+              <li><strong>Gemini API Key (Optional)</strong>: If you voluntarily enter a Gemini API key, it is separated from general settings and stored encrypted in platform-specific secure storage (Android/iOS app sandbox encrypted storage, Windows DPAPI, macOS Keychain, or Linux Secret Service). On the Web edition, the key is kept in memory only by default and is stored locally (encrypted via Web Crypto API with a non-extractable key and IndexedDB) only when you explicitly opt in. You can delete the saved API key at any time from the in-app settings screen.</li>
+            </ul>
+
+            <h2>3. Third-Party Services (Optional Features Only)</h2>
+            <p>
+              Core poem viewing and OS built-in TTS playback do not send data to external servers. Network requests occur only when you opt to use the following optional features:
+            </p>
+            <ul>
+              <li><strong>Google Gemini API (<code>generativelanguage.googleapis.com</code>)</strong>: When you provide your own Gemini API key and use Gemini TTS or real-time AI poem generation, the App sends the relevant poem text, generation prompt, and your API key directly from your device to Google's API. Google's handling of this data is governed by the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy</a> and the <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API Terms of Service</a>.</li>
+              <li><strong>User-Configured TTS Server (e.g., AivisSpeech)</strong>: When enabled, text to be read aloud is sent directly to the endpoint configured by you (default: local <code>http://127.0.0.1:10101</code>).</li>
+            </ul>
+
+            <h2>4. Permissions Used (Android)</h2>
+            <p>The Android edition requests only the minimal network permissions below:</p>
+            <ul>
+              <li><code>android.permission.INTERNET</code>: Used solely for optional third-party/user-configured TTS and Gemini API requests.</li>
+              <li><code>android.permission.ACCESS_NETWORK_STATE</code>: Used to check network connectivity status.</li>
+            </ul>
+            <p>
+              The App does not request access to the camera, microphone, location, contacts, phone state, photos, or external storage.
+            </p>
+
+            <h2>5. Children's Privacy</h2>
+            <p>
+              Because the App does not collect personal information on any developer servers, it does not knowingly collect personal information from children under 13 years of age.
+            </p>
+
+            <h2>6. Changes to This Privacy Policy</h2>
+            <p>
+              This Privacy Policy may be updated to reflect feature additions or legal/platform requirements. Any updates take effect upon publication on this page.
+            </p>
+
+            <h2>7. Contact</h2>
+            <p>
+              If you have questions regarding this Privacy Policy or data handling in the App, please contact the Developer via:
+            </p>
+            <ul>
+              <li><strong>Developer</strong>: satokiyon</li>
+              <li><strong>GitHub Issues</strong>: <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu/issues" target="_blank" rel="noopener noreferrer">https://github.com/satokiyon/Suiko_uta_ni_asobu/issues</a></li>
+              <li><strong>Private Security Reporting</strong>: <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu/security/advisories" target="_blank" rel="noopener noreferrer">https://github.com/satokiyon/Suiko_uta_ni_asobu/security/advisories</a></li>
+            </ul>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>© 2026 satokiyon — 酔虎詩に遊ぶ (Suiko_uta_ni_asobu)</div>
+      <div class="footer-links">
+        <a href="../">トップ</a>
+        <a href="../play/">Web版</a>
+        <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+        <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu" target="_blank" rel="noopener noreferrer">GitHub リポジトリ</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -4,6 +4,11 @@
 
 水墨画風の背景と季節の演出、和風アンビエント BGM、音声朗読（TTS）を組み合わせ、静かな時間の中で詩歌に親しむことができます。
 
+- **公式サイト・簡易マニュアル（GitHub Pages）**: https://satokiyon.github.io/Suiko_uta_ni_asobu/
+- **Web 版を今すぐ開く**: https://satokiyon.github.io/Suiko_uta_ni_asobu/play/
+- **最新リリース（Windows / Web / Android）**: https://github.com/satokiyon/Suiko_uta_ni_asobu/releases/latest
+- **プライバシーポリシー**: https://satokiyon.github.io/Suiko_uta_ni_asobu/privacy/
+
 ---
 
 ## スクリーンショット

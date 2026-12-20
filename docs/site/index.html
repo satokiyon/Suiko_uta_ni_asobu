@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>酔虎詩に遊ぶ — 古今の漢詩・和歌・川柳・俳句と創作詩を味わう詩歌鑑賞アプリ</title>
+  <meta name="description" content="古今の漢詩・和歌・川柳・俳句とAI創作詩を、水墨画風の背景・季節演出・和風アンビエントBGM・音声朗読（TTS）とともに味わう詩歌鑑賞アプリケーション「酔虎詩に遊ぶ」の公式サイト。">
+  <link rel="icon" type="image/png" href="./assets/app_icon.png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="./assets/app_icon.png" alt="酔虎詩に遊ぶ アイコン">
+        <span>酔虎詩に遊ぶ</span>
+      </a>
+      <nav class="nav-links" aria-label="メインナビゲーション">
+        <a href="#overview">概要</a>
+        <a href="#manual">簡易マニュアル</a>
+        <a href="#downloads">ダウンロード</a>
+        <a href="./privacy/">プライバシーポリシー</a>
+        <a class="nav-cta" href="./play/">Web版を開く</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <span class="hero-badge">詩歌鑑賞・朗読アプリケーション</span>
+          <h1>酔虎詩に遊ぶ</h1>
+          <p class="hero-subtitle">
+            古今の漢詩・和歌・川柳・俳句と創作詩を、水墨画風の背景・季節演出・和風アンビエント BGM・音声朗読（TTS）とともにゆったりと味わえます。
+          </p>
+          <div class="cta-group">
+            <a class="btn btn-primary" href="./play/">ブラウザで今すぐ遊ぶ（Web版）</a>
+            <a class="btn btn-secondary" href="https://github.com/satokiyon/Suiko_uta_ni_asobu/releases/latest" target="_blank" rel="noopener noreferrer">最新版をダウンロード（Releases）</a>
+          </div>
+        </div>
+        <div class="hero-visual">
+          <img src="./assets/recital.png" alt="酔虎詩に遊ぶ 朗読画面（漢詩・縦書き・返り点表示）">
+        </div>
+      </div>
+    </section>
+
+    <section id="overview">
+      <div class="container">
+        <h2 class="section-title">アプリ概要・収録コンテンツ</h2>
+        <p class="section-lead">
+          Windows・Web ブラウザ（PWA 対応）・Android で動作するクロスプラットフォーム対応の詩歌鑑賞アプリです。縦書き・横書きや漢詩の返り点表示、複数エンジンによる音声朗読に対応しています。
+        </p>
+
+        <div class="card-grid">
+          <div class="card">
+            <div class="stat-value">323 首</div>
+            <h3>実在の名作</h3>
+            <p>漢詩 75 首・和歌 124 首・川柳 24 首・俳句 100 首を厳選収録。</p>
+          </div>
+          <div class="card">
+            <div class="stat-value">480 首</div>
+            <h3>AI 創作詩</h3>
+            <p>12 名の仮想詩人による各ジャンル 120 首の創作詩。API キー設定時はリアルタイム創作も可能。</p>
+          </div>
+          <div class="card">
+            <div class="stat-value">176 名</div>
+            <h3>作者解説</h3>
+            <p>詩人の時代・地域・略歴を鑑賞画面からいつでも確認できます。</p>
+          </div>
+          <div class="card">
+            <div class="stat-value">BGM &amp; 演出</div>
+            <h3>水墨画と和の調べ</h3>
+            <p>和風アンビエント BGM、12 種の水墨画風背景、季節のパーティクル、6 種の詩歌用フォントを収録。</p>
+          </div>
+        </div>
+
+        <div class="screenshot-grid">
+          <figure class="screenshot-figure">
+            <img src="./assets/title.png" alt="タイトル画面">
+            <figcaption>タイトル画面 — 名作の朗読・創作モード・お気に入りからすぐに鑑賞を始められます。</figcaption>
+          </figure>
+          <figure class="screenshot-figure">
+            <img src="./assets/recital.png" alt="朗読画面">
+            <figcaption>朗読画面 — 縦書き／横書き切替、漢詩の返り点・書き下し文表示、現代語訳に対応。</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="manual">
+      <div class="container">
+        <h2 class="section-title">簡易マニュアル</h2>
+        <p class="section-lead">
+          画面のボタンやタッチスワイプ、キーボードショートカットで直感的に操作できます。
+        </p>
+
+        <div class="card-grid">
+          <div class="card">
+            <h3>1. 基本操作と鑑賞モード</h3>
+            <ul>
+              <li>画面下部のボタン、または左右スワイプで前後の詩へ移動します。</li>
+              <li><strong>縦書き／横書き</strong>は漢詩と和歌・俳句・川柳で個別に切り替え可能です。</li>
+              <li>漢詩では「原文（返り点付き）」「書き下し文併記」「書き下し文へ切替」の 3 モードを選べます。</li>
+              <li>現代語訳の表示・朗読や、作者プロフィールの閲覧にも対応しています。</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>2. 絞り込み・自動送り</h3>
+            <ul>
+              <li>「絞り込み・一覧」から、モード（名作／創作／お気に入り）、ジャンル、季節・テーマ・動物・人物・時代・地域・作者で AND / OR 検索できます。</li>
+              <li>自動送り（間隔調整可）やシャッフル再生で、BGM とともに流し聴きができます。</li>
+              <li>音量・BGM・フォント・表示設定・お気に入りは自動保存され、次回起動時に復元されます。</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>3. 音声朗読（TTS）と AI 創作</h3>
+            <ul>
+              <li><strong>標準 TTS</strong>: OS 標準音声（Web 版はブラウザの Web Speech API）でそのまま朗読できます。</li>
+              <li><strong>AivisSpeech 連携</strong>: ローカル環境（既定 <code>http://127.0.0.1:10101</code>）で起動しておくと高品質な日本語音声で朗読できます。</li>
+              <li><strong>Gemini API 連携（任意）</strong>: 設定画面からご自身の Gemini API キーを入力すると、Gemini TTS 朗読やリアルタイム創作詩生成を利用できます。</li>
+            </ul>
+          </div>
+        </div>
+
+        <h3 style="margin: 2rem 0 0.75rem; font-family: var(--font-serif);">キーボードショートカット（PC 版）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>キー</th>
+                <th>動作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><kbd>Space</kbd></td><td>タイトル画面から開始 ／ 朗読の再生・一時停止</td></tr>
+              <tr><td><kbd>Enter</kbd></td><td>タイトル画面から「名作の朗読を聴く」を開始</td></tr>
+              <tr><td><kbd>→</kbd> / <kbd>D</kbd></td><td>次の詩へ</td></tr>
+              <tr><td><kbd>←</kbd> / <kbd>A</kbd></td><td>前の詩へ</td></tr>
+              <tr><td><kbd>F</kbd></td><td>お気に入り登録／解除</td></tr>
+              <tr><td><kbd>S</kbd></td><td>シャッフル再生の ON / OFF</td></tr>
+              <tr><td><kbd>M</kbd></td><td>現代語訳の表示 ON / OFF</td></tr>
+              <tr><td><kbd>V</kbd></td><td>縦書き／横書きの切替</td></tr>
+              <tr><td><kbd>K</kbd></td><td>漢詩の書き下し表示モード切替（漢詩表示時）</td></tr>
+              <tr><td><kbd>B</kbd></td><td>現在の詩の作者解説を開く</td></tr>
+              <tr><td><kbd>F11</kbd> / <kbd>Alt</kbd> + <kbd>Enter</kbd></td><td>全画面表示の切替</td></tr>
+              <tr><td><kbd>Esc</kbd></td><td>開いているモーダルを閉じる</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout">
+          <strong>API キーの安全な取り扱いについて:</strong>
+          入力された Gemini API キーは一般設定ファイルやクラウド同期には保存せず、各 OS の保護ストレージへ暗号化保存されます（Web ブラウザ版はデフォルトでメモリ保持のみ、明示的に ON にした場合のみブラウザ内暗号化保存）。詳しくは <a href="./privacy/">プライバシーポリシー</a> をご覧ください。
+        </div>
+      </div>
+    </section>
+
+    <section id="downloads">
+      <div class="container">
+        <h2 class="section-title">ダウンロード・Web 版</h2>
+        <p class="section-lead">
+          インストール不要で試せる Web 版のほか、Windows・Android 向けの最新リリースを GitHub Releases で配布しています。
+        </p>
+
+        <div class="card-grid">
+          <div class="card">
+            <h3>Web 版（ブラウザで今すぐ起動）</h3>
+            <p style="margin-bottom: 0.9rem;">
+              最新リリースの Web 版をそのままブラウザ上で実行できます。PWA にも対応しています。
+            </p>
+            <a class="btn btn-primary" style="width: 100%;" href="./play/">Web版を開く（/play/）</a>
+          </div>
+          <div class="card">
+            <h3>Windows 版（x64）</h3>
+            <p style="margin-bottom: 0.9rem;">
+              GitHub Releases から Windows 版 ZIP をダウンロードして展開し、<code>酔虎詩に遊ぶ.exe</code> を起動します（単一実行ファイル形式）。
+            </p>
+            <a class="btn btn-secondary" style="width: 100%; color: var(--text-main); border-color: var(--border-soft);" href="https://github.com/satokiyon/Suiko_uta_ni_asobu/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases を開く</a>
+          </div>
+          <div class="card">
+            <h3>Android 版（APK）</h3>
+            <p style="margin-bottom: 0.9rem;">
+              <code>arm64-v8a</code> / <code>x86_64</code> 対応の署名済み APK を GitHub Releases からダウンロードしてインストールできます。
+            </p>
+            <a class="btn btn-secondary" style="width: 100%; color: var(--text-main); border-color: var(--border-soft);" href="https://github.com/satokiyon/Suiko_uta_ni_asobu/releases" target="_blank" rel="noopener noreferrer">全リリース一覧を見る</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>© 2026 satokiyon — 酔虎詩に遊ぶ (Suiko_uta_ni_asobu)</div>
+      <div class="footer-links">
+        <a href="./play/">Web版</a>
+        <a href="./privacy/">プライバシーポリシー</a>
+        <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+        <a href="https://github.com/satokiyon/Suiko_uta_ni_asobu" target="_blank" rel="noopener noreferrer">GitHub リポジトリ</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
