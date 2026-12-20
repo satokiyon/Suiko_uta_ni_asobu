@@ -31,6 +31,7 @@ Suiko_uta_ni_asobu/
 │   └── main.tscn            # メインシーン（AmbientStage / HUDLayer / ModalLayer / TitleLayer）
 ├── scripts/
 │   ├── app_state.gd         # Autoload: アプリ状態・詩歌DB・フィルタ・お気に入り・設定永続化
+│   ├── secure_secret_store.gd # プラットフォーム別セキュア API キー保存（DPAPI / Keychain / Secret Service / モバイル暗号化 / Web Crypto）
 │   ├── audio_manager.gd     # Autoload: BGM 20曲クロスフェード再生・効果音管理
 │   ├── tts_manager.gd       # Autoload: マルチエンジン TTS 朗読・リアルタイム創作詩生成
 │   ├── tts_reading_normalizer.gd # 朗読用テキスト正規化・句切れ分割補助
@@ -98,7 +99,8 @@ flowchart TD
 
 | スクリプト | 主な役割 |
 | --- | --- |
-| `scripts/app_state.gd` | JSON データの読み込み、モード・ジャンル・属性（季節/テーマ/動物/人物/時代/地域/作者）の AND/OR フィルタ、シャッフル履歴管理、お気に入り・設定の自動保存（キー：`suiko_uta_save_v1`）。 |
+| `scripts/app_state.gd` | JSON データの読み込み、モード・ジャンル・属性（季節/テーマ/動物/人物/時代/地域/作者）の AND/OR フィルタ、シャッフル履歴管理、お気に入り・一般設定の永続化（デスクトップ／モバイルは `user://suiko_uta_settings_v1.json` へアトミック保存、単体 Web は `localStorage`、Pillowfort 環境時は `PillowfortStorage`）。 |
+| `scripts/secure_secret_store.gd` | API キー専用のプラットフォーム別セキュアストレージ。Windows DPAPI（stdin パイプ経由＋現ユーザー限定 NTFS ACL）、macOS Keychain（`security -i`）、Linux Secret Service（`secret-tool`）、Android/iOS サンドボックス AES 暗号化、Web Crypto（非抽出鍵）＋IndexedDB を統一提供（Fail-Closed）。 |
 | `scripts/main.gd` | タイトルオーバーレイと朗読ステージの構築、レスポンシブ再計算、キーボード・タッチスワイプ入力処理、各シグナルの UI 反映。 |
 | `scripts/vertical_poem_view.gd` | 縦書き・横書きレイアウト描画。漢詩では `[レ]` `[一]` `[二]` などの返り点タグを解析してルビ状に描画し、`original_only` / `side_by_side` / `replace` の 3 表示モードを切り替え。 |
 | `scripts/modal_panels.gd` | 「絞り込み・一覧」「BGM 選択」「読み上げ・設定」「作者解説」の 4 モーダル UI を管理。 |
@@ -177,8 +179,11 @@ python tools/audit_tts_readings.py --audit-aivis --include-meaning
   - `default`: デスクトップでは OS 標準 TTS、Web エクスポート時はブラウザの Web Speech API を使用します。
   - `aivis`: ローカルの AivisSpeech API（デフォルト `http://127.0.0.1:10101`）へ `audio_query` → `synthesis` の 2 段階でリクエストします。接続失敗・タイムアウト時は `default` へ自動フォールバックします。
   - `gemini`: 設定された Gemini API キーを用いて Gemini TTS で音声を生成します。また創作モードではリアルタイム詩歌生成にも利用できます。
-- **API キーの非永続化**:
-  - `AppState` の永続化処理において `gemini_api_key` は保存対象から除外され、実行時のメモリ上のみで保持されます。
+- **API キーの安全な永続化（Fail-Closed 設計）**:
+  - `AppState` の一般設定永続化（`user://suiko_uta_settings_v1.json`・`localStorage`・`PillowfortStorage`）からは `gemini_api_key` を常に除外します。
+  - API キー本体は `scripts/secure_secret_store.gd` により各プラットフォームの保護機構へ分離保存します（デスクトップでは `OS.execute_with_pipe` の標準入力パイプ経由で受け渡し、コマンドライン引数への平文露出を防止）。
+  - Web ブラウザ版はオプトイン（`web_remember_api_key` デフォルト OFF）とし、ON 時のみ Web Crypto API（`extractable: false`）＋ IndexedDB で暗号化保存します。
+  - 保護ストレージが利用不可の環境では平文フォールバックを行わず、セッション中のみメモリ保持します。
 
 ---
 

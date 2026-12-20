@@ -10,6 +10,7 @@ var _layout_mode: int = UITheme.LayoutMode.DESKTOP
 var _vp_size: Vector2 = Vector2(1280.0, 720.0)
 
 var _backdrop: ColorRect
+var _modal_margin: MarginContainer
 var _filter_modal: PanelContainer
 var _author_modal: PanelContainer
 var _bgm_modal: PanelContainer
@@ -84,6 +85,11 @@ var _aivis_speakers_loading: bool = false
 var _aivis_last_fetched_url: String = ""
 var _tts_settings_dirty: bool = false
 var _gemini_key_edit: LineEdit
+var _gemini_key_save_btn: Button
+var _gemini_key_delete_btn: Button
+var _gemini_key_status_lbl: Label
+var _web_remember_key_chk: CheckButton
+var _gemini_key_dirty: bool = false
 var _gemini_voice_opt: OptionButton
 var _gemini_style_opt: OptionButton
 var _gemini_llm_model_opt: OptionButton
@@ -101,10 +107,16 @@ func _ready() -> void:
 	_backdrop.gui_input.connect(_on_backdrop_input)
 	add_child(_backdrop)
 
+	_modal_margin = MarginContainer.new()
+	_modal_margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_modal_margin.mouse_filter = Control.MOUSE_FILTER_PASS
+	add_child(_modal_margin)
+
 	var center := CenterContainer.new()
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	center.mouse_filter = Control.MOUSE_FILTER_PASS
-	add_child(center)
+	_modal_margin.add_child(center)
 
 	_filter_modal = _build_filter_modal()
 	_author_modal = _build_author_modal()
@@ -126,14 +138,27 @@ func _ready() -> void:
 		if _filter_modal != null and _filter_modal.visible:
 			_refresh_filter_controls()
 	)
+	AppState.api_key_storage_state_changed.connect(_refresh_api_key_storage_ui)
 	AudioManager.bgm_changed.connect(func(_idx: int, _n: String) -> void: _refresh_bgm_buttons())
 
 
-func apply_responsive_layout(layout_mode: int, vp_size: Vector2) -> void:
+func apply_responsive_layout(layout_mode: int, vp_size: Vector2, safe_insets: Dictionary = {}) -> void:
 	_layout_mode = layout_mode
 	_vp_size = vp_size
 	var m := layout_mode
 	var s := UITheme.get_ui_scale(m, vp_size)
+	var safe := safe_insets if not safe_insets.is_empty() else UITheme.get_safe_area_insets(self)
+	var safe_l := int(round(float(safe.get("left", 0.0))))
+	var safe_t := int(round(float(safe.get("top", 0.0))))
+	var safe_r := int(round(float(safe.get("right", 0.0))))
+	var safe_b := int(round(float(safe.get("bottom", 0.0))))
+	if _modal_margin != null:
+		_modal_margin.add_theme_constant_override("margin_left", safe_l)
+		_modal_margin.add_theme_constant_override("margin_right", safe_r)
+		_modal_margin.add_theme_constant_override("margin_top", safe_t)
+		_modal_margin.add_theme_constant_override("margin_bottom", safe_b)
+	var usable_w := maxf(320.0, vp_size.x - float(safe_l + safe_r))
+	var usable_h := maxf(320.0, vp_size.y - float(safe_t + safe_b))
 
 	var is_portrait := (m == UITheme.LayoutMode.PORTRAIT)
 	var is_compact := (m == UITheme.LayoutMode.COMPACT_LANDSCAPE)
@@ -167,16 +192,17 @@ func apply_responsive_layout(layout_mode: int, vp_size: Vector2) -> void:
 
 	# Panel sizes
 	if is_portrait:
-		var pw := maxf(340.0, vp_size.x - 24.0 * s)
-		var ph_tall := clampf(vp_size.y - 80.0 * s, 680.0 * s, vp_size.y - 36.0 * s)
-		var ph_author := clampf(vp_size.y * 0.44, 420.0 * s, 680.0 * s)
+		var pw := maxf(320.0, usable_w - 24.0 * s)
+		var ph_max := maxf(320.0, usable_h - 24.0 * s)
+		var ph_tall := clampf(usable_h - 64.0 * s, minf(680.0 * s, ph_max), ph_max)
+		var ph_author := clampf(usable_h * 0.44, minf(420.0 * s, ph_max), minf(680.0 * s, ph_max))
 		_filter_modal.custom_minimum_size = Vector2(pw, ph_tall)
 		_bgm_modal.custom_minimum_size = Vector2(pw, ph_tall)
 		_settings_modal.custom_minimum_size = Vector2(pw, ph_tall)
 		_author_modal.custom_minimum_size = Vector2(pw, ph_author)
 	elif is_compact:
-		var max_w := vp_size.x - 36.0 * s
-		var max_h := vp_size.y - 36.0 * s
+		var max_w := maxf(320.0, usable_w - 36.0 * s)
+		var max_h := maxf(280.0, usable_h - 36.0 * s)
 		_filter_modal.custom_minimum_size = Vector2(minf(max_w, 1080.0 * s), minf(max_h, 660.0 * s))
 		_bgm_modal.custom_minimum_size = Vector2(minf(max_w, 980.0 * s), minf(max_h, 620.0 * s))
 		_settings_modal.custom_minimum_size = Vector2(minf(max_w, 900.0 * s), minf(max_h, 620.0 * s))
@@ -240,6 +266,8 @@ func apply_responsive_layout(layout_mode: int, vp_size: Vector2) -> void:
 		lbl.custom_minimum_size = Vector2(0, 0) if is_portrait else Vector2((200.0 if is_compact else 180.0) * s, 0)
 	if _settings_note_lbl != null:
 		_settings_note_lbl.add_theme_font_size_override("font_size", maxi(12, int(round((20.0 if is_portrait else (15.0 if is_compact else 13.0)) * s))))
+	if _gemini_key_status_lbl != null:
+		_gemini_key_status_lbl.add_theme_font_size_override("font_size", maxi(11, int(round((19.0 if is_portrait else (14.0 if is_compact else 12.0)) * s))))
 	var prev_fs := maxi(16, int(round((26.0 if is_portrait else (22.0 if is_compact else 20.0)) * s)))
 	if _poem_font_preview_lbl != null:
 		_poem_font_preview_lbl.add_theme_font_size_override("font_size", prev_fs)
@@ -263,6 +291,8 @@ func _on_backdrop_input(event: InputEvent) -> void:
 
 
 func close_all() -> void:
+	if _gemini_key_dirty and _gemini_key_edit != null:
+		_commit_gemini_api_key(false)
 	var should_restart_tts := _tts_settings_dirty
 	_tts_settings_dirty = false
 	visible = false
@@ -307,6 +337,7 @@ func open_bgm() -> void:
 func open_settings() -> void:
 	_hide_all_modals()
 	_tts_settings_dirty = false
+	_gemini_key_dirty = false
 	_sync_settings_ui()
 	_settings_modal.visible = true
 	visible = true
@@ -1140,14 +1171,68 @@ func _build_settings_modal() -> PanelContainer:
 
 	# Gemini API Key (TTS + Real-time creative generation)
 	var r6 := _make_setting_row("Gemini APIキー:")
+	var key_v := VBoxContainer.new()
+	key_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	key_v.add_theme_constant_override("separation", 6)
+
+	var key_row := HBoxContainer.new()
+	key_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	key_row.add_theme_constant_override("separation", 8)
+
 	_gemini_key_edit = LineEdit.new()
 	_gemini_key_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_gemini_key_edit.secret = true
 	_gemini_key_edit.placeholder_text = "登録するとGemini TTS・AI即時創作が利用可能（未登録時は内蔵創作詩集を使用）"
 	_gemini_key_edit.text_changed.connect(func(txt: String) -> void:
 		AppState.update_setting("gemini_api_key", txt)
+		_gemini_key_dirty = true
+		_refresh_api_key_storage_ui()
 	)
-	r6.add_child(_gemini_key_edit)
+	_gemini_key_edit.text_submitted.connect(func(_txt: String) -> void:
+		_commit_gemini_api_key(true)
+	)
+	_gemini_key_edit.focus_exited.connect(func() -> void:
+		if _gemini_key_dirty:
+			_commit_gemini_api_key(false)
+	)
+	key_row.add_child(_gemini_key_edit)
+
+	_gemini_key_save_btn = Button.new()
+	_gemini_key_save_btn.text = "保存"
+	_gemini_key_save_btn.focus_mode = Control.FOCUS_NONE
+	_gemini_key_save_btn.pressed.connect(func() -> void:
+		AudioManager.play_sfx("click")
+		_commit_gemini_api_key(true)
+	)
+	key_row.add_child(_gemini_key_save_btn)
+
+	_gemini_key_delete_btn = Button.new()
+	_gemini_key_delete_btn.text = "削除"
+	_gemini_key_delete_btn.focus_mode = Control.FOCUS_NONE
+	_gemini_key_delete_btn.pressed.connect(func() -> void:
+		AudioManager.play_sfx("click")
+		_gemini_key_dirty = false
+		_gemini_key_edit.text = ""
+		AppState.delete_gemini_api_key_securely(true)
+	)
+	key_row.add_child(_gemini_key_delete_btn)
+	key_v.add_child(key_row)
+
+	_gemini_key_status_lbl = Label.new()
+	_gemini_key_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_gemini_key_status_lbl.add_theme_font_size_override("font_size", 12)
+	_gemini_key_status_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_DIM)
+	key_v.add_child(_gemini_key_status_lbl)
+
+	if OS.has_feature("web"):
+		_web_remember_key_chk = CheckButton.new()
+		_web_remember_key_chk.text = "このブラウザに API キーを暗号化保存する（共有 PC では OFF 推奨）"
+		_web_remember_key_chk.toggled.connect(func(on: bool) -> void:
+			AppState.set_web_remember_api_key(on)
+		)
+		key_v.add_child(_web_remember_key_chk)
+
+	r6.add_child(key_v)
 	v.add_child(r6)
 
 	var r7 := _make_setting_row("Gemini 声質:")
@@ -1192,7 +1277,7 @@ func _build_settings_modal() -> PanelContainer:
 	v.add_child(r9)
 
 	_settings_note_lbl = Label.new()
-	_settings_note_lbl.text = "※ AivisSpeechはローカルPCで起動したサーバーに接続します（日本語専用のため「中国語 → 書き下し文」の中国語朗読はスキップされます）。APIキーはセッション中のみ保持されます。"
+	_settings_note_lbl.text = "※ AivisSpeechはローカルPCで起動したサーバーに接続します（日本語専用のため「中国語 → 書き下し文」の中国語朗読はスキップされます）。設定値は自動保存され、APIキーはプラットフォームごとの保護領域へ暗号化保存されます（一般設定ファイルやクラウドへは保存されません）。"
 	_settings_note_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_settings_note_lbl.add_theme_font_size_override("font_size", 13)
 	_settings_note_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_DIM)
@@ -1295,6 +1380,10 @@ func _sync_settings_ui() -> void:
 	_aivis_url_edit.text = str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101"))
 	_rebuild_aivis_speaker_dropdown()
 	_gemini_key_edit.text = str(AppState.settings.get("gemini_api_key", ""))
+	if _web_remember_key_chk != null:
+		_web_remember_key_chk.set_pressed_no_signal(bool(AppState.settings.get("web_remember_api_key", false)))
+		_web_remember_key_chk.disabled = not AppState.is_web_api_key_opt_in_available()
+	_refresh_api_key_storage_ui()
 	if _gemini_voice_opt != null:
 		var cur_voice := AppState.get_gemini_voice()
 		var voice_sel := 0
@@ -1440,3 +1529,45 @@ func _rebuild_aivis_speaker_dropdown() -> void:
 		sel_idx = fallback_idx
 
 	_aivis_spk_opt.select(sel_idx)
+
+
+func _commit_gemini_api_key(notify_toast: bool) -> void:
+	if _gemini_key_edit == null:
+		return
+	_gemini_key_dirty = false
+	AppState.save_gemini_api_key_securely(_gemini_key_edit.text, notify_toast)
+
+
+func _refresh_api_key_storage_ui() -> void:
+	if _gemini_key_status_lbl == null:
+		return
+	# 非同期復元完了時に未編集であれば入力欄にも復元済みのキーを同期する
+	if _gemini_key_edit != null and not _gemini_key_dirty:
+		var cur_key := str(AppState.settings.get("gemini_api_key", ""))
+		if _gemini_key_edit.text != cur_key:
+			_gemini_key_edit.text = cur_key
+
+	if _web_remember_key_chk != null:
+		_web_remember_key_chk.set_pressed_no_signal(bool(AppState.settings.get("web_remember_api_key", false)))
+		_web_remember_key_chk.disabled = AppState.api_key_storage_busy or not AppState.is_web_api_key_opt_in_available()
+
+	var busy := AppState.api_key_storage_busy
+	if _gemini_key_save_btn != null:
+		_gemini_key_save_btn.disabled = busy
+		_gemini_key_save_btn.text = "保存中..." if busy else "保存"
+	if _gemini_key_delete_btn != null:
+		var can_delete := AppState.has_gemini_api_key() or AppState.api_key_saved_in_secure_store
+		_gemini_key_delete_btn.disabled = busy or not can_delete
+
+	if _gemini_key_dirty and not busy:
+		_gemini_key_status_lbl.text = "保護状態: 未保存の変更あり（保存ボタンまたはフォーカス離脱で安全保存）"
+		_gemini_key_status_lbl.add_theme_color_override("font_color", UITheme.COL_GOLD_BRIGHT)
+		return
+
+	_gemini_key_status_lbl.text = "保護状態: " + AppState.get_api_key_storage_summary()
+	if not AppState.api_key_storage_error.is_empty():
+		_gemini_key_status_lbl.add_theme_color_override("font_color", Color(0.96, 0.56, 0.45))
+	elif AppState.api_key_saved_in_secure_store:
+		_gemini_key_status_lbl.add_theme_color_override("font_color", UITheme.COL_JADE_TEXT)
+	else:
+		_gemini_key_status_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_DIM)

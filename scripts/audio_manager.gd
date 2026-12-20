@@ -61,6 +61,7 @@ func _ready() -> void:
 	current_bgm_index = int(AppState.settings.get("bgm_index", 0))
 	bgm_volume = float(AppState.settings.get("bgm_volume", 0.5))
 	sfx_volume = float(AppState.settings.get("sfx_volume", 0.5))
+	bgm_muted = bool(AppState.settings.get("bgm_muted", false))
 	AppState.settings_changed.connect(_on_settings_changed)
 	play_bgm(current_bgm_index, 1.5)
 
@@ -79,8 +80,12 @@ func _on_settings_changed() -> void:
 	var new_vol := float(AppState.settings.get("bgm_volume", 0.5))
 	var new_sfx := float(AppState.settings.get("sfx_volume", 0.5))
 	var new_idx := int(AppState.settings.get("bgm_index", 0))
+	var new_muted := bool(AppState.settings.get("bgm_muted", false))
 	bgm_volume = new_vol
 	sfx_volume = new_sfx
+	if new_muted != bgm_muted:
+		bgm_muted = new_muted
+		_apply_mute_state()
 	_apply_volume()
 	if new_idx != current_bgm_index:
 		play_bgm(new_idx, 1.4)
@@ -153,15 +158,20 @@ func _on_bgm_finished(was_a: bool) -> void:
 
 func toggle_mute() -> bool:
 	bgm_muted = not bgm_muted
+	_apply_mute_state()
+	AppState.update_setting("bgm_muted", bgm_muted)
+	return bgm_muted
+
+
+func _apply_mute_state() -> void:
 	var active := _get_active_player()
 	if bgm_muted:
 		_bgm_player_a.stop()
 		_bgm_player_b.stop()
 	else:
-		if active != null and active.stream != null:
+		if active != null and active.stream != null and not active.playing:
 			active.volume_db = _linear_to_db_clamped(bgm_volume)
 			active.play()
-	return bgm_muted
 
 
 func _apply_volume() -> void:

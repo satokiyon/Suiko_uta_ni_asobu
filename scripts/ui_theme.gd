@@ -142,11 +142,48 @@ static func get_layout_mode(node: Node) -> int:
 	return LayoutMode.DESKTOP
 
 
+static func has_host_top_left_overlay() -> bool:
+	# Pillowfort Web ホスト環境のみ左上のホストメニュー回避余白を確保する
+	if not OS.has_feature("web"):
+		return false
+	return JavaScriptBridge.get_interface("pillowfortGodotBridge") != null
+
+
+static func get_safe_area_insets(node: Node) -> Dictionary:
+	var zero := {"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0}
+	if not (OS.has_feature("android") or OS.has_feature("ios")):
+		return zero
+	if DisplayServer.get_name() == "headless":
+		return zero
+	var win_size := Vector2(DisplayServer.window_get_size())
+	var vp_size := get_viewport_size(node)
+	if win_size.x <= 0.0 or win_size.y <= 0.0 or vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		return zero
+	var safe: Rect2i = DisplayServer.get_display_safe_area()
+	if safe.size.x <= 0 or safe.size.y <= 0:
+		return zero
+	var left_px := maxf(0.0, float(safe.position.x))
+	var top_px := maxf(0.0, float(safe.position.y))
+	var right_px := maxf(0.0, win_size.x - float(safe.position.x + safe.size.x))
+	var bottom_px := maxf(0.0, win_size.y - float(safe.position.y + safe.size.y))
+	var sx := vp_size.x / win_size.x
+	var sy := vp_size.y / win_size.y
+	return {
+		"left": clampf(left_px * sx, 0.0, vp_size.x * 0.2),
+		"top": clampf(top_px * sy, 0.0, vp_size.y * 0.2),
+		"right": clampf(right_px * sx, 0.0, vp_size.x * 0.2),
+		"bottom": clampf(bottom_px * sy, 0.0, vp_size.y * 0.2),
+	}
+
+
 static func get_ui_scale(layout_mode: int, vp_size: Vector2) -> float:
 	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
 		return 1.0
 	if layout_mode == LayoutMode.PORTRAIT:
-		return clampf(vp_size.x / 720.0, 0.75, 2.2)
+		# スマホ縦画面の視認性を維持しつつ、タブレット縦画面（3:4等）で高さが窮屈にならないよう両軸を考慮する
+		var by_w := vp_size.x / 720.0
+		var by_h := vp_size.y / 1180.0
+		return clampf(minf(by_w, by_h), 0.75, 2.2)
 	return clampf(vp_size.y / 720.0, 0.75, 2.5)
 
 

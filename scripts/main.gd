@@ -8,8 +8,10 @@ extends Control
 
 var _layout_mode: int = UITheme.LayoutMode.DESKTOP
 var _last_vp_size: Vector2 = Vector2.ZERO
+var _last_safe_insets: Dictionary = {"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0}
 
 # Title overlay refs
+var _title_margin: MarginContainer
 var _title_card: PanelContainer
 var _title_vbox: VBoxContainer
 var _title_emblem: TextureRect
@@ -81,6 +83,7 @@ var _swiping: bool = false
 func _ready() -> void:
 	_layout_mode = UITheme.get_layout_mode(self)
 	_last_vp_size = UITheme.get_viewport_size(self)
+	_last_safe_insets = UITheme.get_safe_area_insets(self)
 	theme = UITheme.build_theme(_layout_mode, _last_vp_size)
 	_build_title_overlay()
 	_build_recital_hud()
@@ -88,6 +91,8 @@ func _ready() -> void:
 	_apply_responsive_layout(true)
 
 	get_viewport().size_changed.connect(_on_viewport_resized)
+	# モバイル端末で起動直後のフレームにビューポートサイズや Safe Area が確定するケースに備えて再評価する
+	call_deferred("_on_viewport_resized")
 
 	AppState.current_poem_changed.connect(_on_current_poem_changed)
 	AppState.playlist_changed.connect(_update_header_counters)
@@ -110,16 +115,31 @@ func _ready() -> void:
 	_sync_dock_labels()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_SIZE_CHANGED:
+		call_deferred("_on_viewport_resized")
+
+
+func _safe_insets_changed(a: Dictionary, b: Dictionary) -> bool:
+	for k in ["left", "top", "right", "bottom"]:
+		if absf(float(a.get(k, 0.0)) - float(b.get(k, 0.0))) >= 2.0:
+			return true
+	return false
+
+
 func _on_viewport_resized() -> void:
 	var new_vp := UITheme.get_viewport_size(self)
 	var new_mode := UITheme.get_layout_mode(self)
-	if new_mode == _layout_mode and new_vp.distance_to(_last_vp_size) < 4.0:
+	var new_safe := UITheme.get_safe_area_insets(self)
+	var safe_changed := _safe_insets_changed(_last_safe_insets, new_safe)
+	if new_mode == _layout_mode and new_vp.distance_to(_last_vp_size) < 4.0 and not safe_changed:
 		return
 	var old_scale := UITheme.get_ui_scale(_layout_mode, _last_vp_size)
 	var new_scale := UITheme.get_ui_scale(new_mode, new_vp)
 	var mode_changed := (new_mode != _layout_mode) or (absf(new_scale - old_scale) > 0.02)
 	_layout_mode = new_mode
 	_last_vp_size = new_vp
+	_last_safe_insets = new_safe
 	if mode_changed:
 		theme = UITheme.build_theme(_layout_mode, _last_vp_size)
 		title_overlay.theme = theme
@@ -144,9 +164,14 @@ func _build_title_overlay() -> void:
 	dim.color = Color(0.03, 0.04, 0.06, 0.56)
 	title_overlay.add_child(dim)
 
+	_title_margin = MarginContainer.new()
+	_title_margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	title_overlay.add_child(_title_margin)
+
 	var center := CenterContainer.new()
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	title_overlay.add_child(center)
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_title_margin.add_child(center)
 
 	_title_card = PanelContainer.new()
 	_title_card.custom_minimum_size = Vector2(640, 420)
@@ -599,10 +624,23 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 	var vp := _last_vp_size
 	var m := _layout_mode
 	var s := UITheme.get_ui_scale(m, vp)
+	var safe := _last_safe_insets
+	var safe_l := int(round(float(safe.get("left", 0.0))))
+	var safe_t := int(round(float(safe.get("top", 0.0))))
+	var safe_r := int(round(float(safe.get("right", 0.0))))
+	var safe_b := int(round(float(safe.get("bottom", 0.0))))
+	var usable_w := maxf(320.0, vp.x - float(safe_l + safe_r))
+	var show_host_pad := UITheme.has_host_top_left_overlay()
+
+	if _title_margin != null:
+		_title_margin.add_theme_constant_override("margin_left", safe_l)
+		_title_margin.add_theme_constant_override("margin_right", safe_r)
+		_title_margin.add_theme_constant_override("margin_top", safe_t)
+		_title_margin.add_theme_constant_override("margin_bottom", safe_b)
 
 	# --- 1. Title Overlay ---
 	if m == UITheme.LayoutMode.PORTRAIT:
-		var card_w := clampf(vp.x - 36.0 * s, 320.0, 684.0 * s)
+		var card_w := clampf(usable_w - 36.0 * s, 320.0, 684.0 * s)
 		_title_card.custom_minimum_size = Vector2(card_w, 0)
 		_title_card.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.05, 0.06, 0.09, 0.86), UITheme.COL_GOLD_BRIGHT, int(round(20.0 * s)), maxi(1, int(round(2.0 * s))), int(round(28.0 * s)), int(round(32.0 * s))))
 		_title_vbox.add_theme_constant_override("separation", int(round(18.0 * s)))
@@ -620,7 +658,7 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 		_title_creative_btn.custom_minimum_size = Vector2(card_w - 84.0 * s, 76.0 * s)
 		_title_creative_btn.add_theme_font_size_override("font_size", int(round(25.0 * s)))
 	elif m == UITheme.LayoutMode.COMPACT_LANDSCAPE:
-		_title_card.custom_minimum_size = Vector2(minf(vp.x - 40.0 * s, 820.0 * s), 440.0 * s)
+		_title_card.custom_minimum_size = Vector2(minf(usable_w - 40.0 * s, 820.0 * s), 440.0 * s)
 		_title_card.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.05, 0.06, 0.09, 0.85), UITheme.COL_GOLD_BRIGHT, int(round(20.0 * s)), maxi(1, int(round(s))), int(round(30.0 * s)), int(round(24.0 * s))))
 		_title_vbox.add_theme_constant_override("separation", int(round(14.0 * s)))
 		_title_emblem.custom_minimum_size = Vector2(156.0 * s, 140.0 * s)
@@ -658,14 +696,15 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 	UITheme.style_accent_button(_title_creative_btn, false, m, s)
 
 	# --- 2. Outer Margins & Top Bar ---
+	_top_left_pad.visible = show_host_pad
 	if m == UITheme.LayoutMode.PORTRAIT:
-		_recital_root.add_theme_constant_override("margin_left", int(round(12.0 * s)))
-		_recital_root.add_theme_constant_override("margin_right", int(round(12.0 * s)))
-		_recital_root.add_theme_constant_override("margin_top", int(round(12.0 * s)))
-		_recital_root.add_theme_constant_override("margin_bottom", int(round(12.0 * s)))
+		_recital_root.add_theme_constant_override("margin_left", int(round(12.0 * s)) + safe_l)
+		_recital_root.add_theme_constant_override("margin_right", int(round(12.0 * s)) + safe_r)
+		_recital_root.add_theme_constant_override("margin_top", int(round(12.0 * s)) + safe_t)
+		_recital_root.add_theme_constant_override("margin_bottom", int(round(12.0 * s)) + safe_b)
 		_main_v.add_theme_constant_override("separation", int(round(10.0 * s)))
 
-		_top_left_pad.custom_minimum_size = Vector2(72.0 * s, 1)
+		_top_left_pad.custom_minimum_size = Vector2(72.0 * s, 1) if show_host_pad else Vector2.ZERO
 		_brand_calligraphy.custom_minimum_size = Vector2(184.0 * s, 42.0 * s)
 		_brand_lbl.add_theme_font_size_override("font_size", int(round(28.0 * s)))
 		_mode_badge_lbl.add_theme_font_size_override("font_size", int(round(20.0 * s)))
@@ -681,13 +720,13 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 			btn.custom_minimum_size = Vector2(0, 64.0 * s)
 			btn.add_theme_font_size_override("font_size", int(round(22.0 * s)))
 	elif m == UITheme.LayoutMode.COMPACT_LANDSCAPE:
-		_recital_root.add_theme_constant_override("margin_left", int(round(10.0 * s)))
-		_recital_root.add_theme_constant_override("margin_right", int(round(10.0 * s)))
-		_recital_root.add_theme_constant_override("margin_top", int(round(6.0 * s)))
-		_recital_root.add_theme_constant_override("margin_bottom", int(round(6.0 * s)))
+		_recital_root.add_theme_constant_override("margin_left", int(round(10.0 * s)) + safe_l)
+		_recital_root.add_theme_constant_override("margin_right", int(round(10.0 * s)) + safe_r)
+		_recital_root.add_theme_constant_override("margin_top", int(round(6.0 * s)) + safe_t)
+		_recital_root.add_theme_constant_override("margin_bottom", int(round(6.0 * s)) + safe_b)
 		_main_v.add_theme_constant_override("separation", int(round(6.0 * s)))
 
-		_top_left_pad.custom_minimum_size = Vector2(44.0 * s, 1)
+		_top_left_pad.custom_minimum_size = Vector2(44.0 * s, 1) if show_host_pad else Vector2.ZERO
 		_brand_calligraphy.custom_minimum_size = Vector2(180.0 * s, 40.0 * s)
 		_brand_lbl.add_theme_font_size_override("font_size", int(round(22.0 * s)))
 		_mode_badge_lbl.add_theme_font_size_override("font_size", int(round(17.0 * s)))
@@ -703,14 +742,14 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 			btn.add_theme_font_size_override("font_size", int(round(17.0 * s)))
 	else:
 		var desktop_margin_h: int = int(round(24.0 * s))
-		var desktop_avail_w: float = maxf(320.0, vp.x - float(desktop_margin_h * 2))
-		_recital_root.add_theme_constant_override("margin_left", desktop_margin_h)
-		_recital_root.add_theme_constant_override("margin_right", desktop_margin_h)
-		_recital_root.add_theme_constant_override("margin_top", int(round(10.0 * s)))
-		_recital_root.add_theme_constant_override("margin_bottom", int(round(10.0 * s)))
+		var desktop_avail_w: float = maxf(320.0, usable_w - float(desktop_margin_h * 2))
+		_recital_root.add_theme_constant_override("margin_left", desktop_margin_h + safe_l)
+		_recital_root.add_theme_constant_override("margin_right", desktop_margin_h + safe_r)
+		_recital_root.add_theme_constant_override("margin_top", int(round(10.0 * s)) + safe_t)
+		_recital_root.add_theme_constant_override("margin_bottom", int(round(10.0 * s)) + safe_b)
 		_main_v.add_theme_constant_override("separation", int(round(6.0 * s)))
 
-		_top_left_pad.custom_minimum_size = Vector2(44.0 * s, 1)
+		_top_left_pad.custom_minimum_size = Vector2(44.0 * s, 1) if show_host_pad else Vector2.ZERO
 		_brand_calligraphy.custom_minimum_size = Vector2(168.0 * s, 36.0 * s)
 		_brand_lbl.add_theme_font_size_override("font_size", int(round(20.0 * s)))
 		_mode_badge_lbl.add_theme_font_size_override("font_size", int(round(15.0 * s)))
@@ -748,7 +787,7 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 		_meaning_lbl.custom_minimum_size = Vector2(0, 0)
 		_meaning_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	elif m == UITheme.LayoutMode.COMPACT_LANDSCAPE:
-		var cw := minf(vp.x - 24.0 * s, 1440.0 * s)
+		var cw := minf(usable_w - 24.0 * s, 1440.0 * s)
 		_stage_v.add_theme_constant_override("separation", int(round(6.0 * s)))
 		_poem_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		_poem_card.custom_minimum_size = Vector2(cw, 200.0 * s)
@@ -903,20 +942,20 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 
 	# --- 5. Toast ---
 	if m == UITheme.LayoutMode.PORTRAIT:
-		var half_w := minf(vp.x * 0.44, 310.0 * s)
-		_toast_panel.offset_top = 136.0 * s
+		var half_w := minf(usable_w * 0.44, 310.0 * s)
+		_toast_panel.offset_top = 136.0 * s + float(safe_t)
 		_toast_panel.offset_left = -half_w
 		_toast_panel.offset_right = half_w
 		_toast_panel.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.08, 0.09, 0.13, 0.94), UITheme.COL_GOLD_BRIGHT, int(round(18.0 * s)), maxi(1, int(round(2.0 * s))), int(round(18.0 * s)), int(round(12.0 * s))))
 		_toast_lbl.add_theme_font_size_override("font_size", int(round(23.0 * s)))
 	elif m == UITheme.LayoutMode.COMPACT_LANDSCAPE:
-		_toast_panel.offset_top = 64.0 * s
+		_toast_panel.offset_top = 64.0 * s + float(safe_t)
 		_toast_panel.offset_left = -280.0 * s
 		_toast_panel.offset_right = 280.0 * s
 		_toast_panel.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.08, 0.09, 0.13, 0.94), UITheme.COL_GOLD_BRIGHT, int(round(20.0 * s)), maxi(1, int(round(s))), int(round(20.0 * s)), int(round(10.0 * s))))
 		_toast_lbl.add_theme_font_size_override("font_size", int(round(18.0 * s)))
 	else:
-		_toast_panel.offset_top = 74.0 * s
+		_toast_panel.offset_top = 74.0 * s + float(safe_t)
 		_toast_panel.offset_left = -220.0 * s
 		_toast_panel.offset_right = 220.0 * s
 		_toast_panel.add_theme_stylebox_override("panel", UITheme.make_box(Color(0.08, 0.09, 0.13, 0.94), UITheme.COL_GOLD_BRIGHT, int(round(20.0 * s)), maxi(1, int(round(s))), int(round(18.0 * s)), int(round(8.0 * s))))
@@ -924,7 +963,7 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 
 	# --- 6. Modals ---
 	if _modals != null and _modals.has_method("apply_responsive_layout"):
-		_modals.apply_responsive_layout(m, vp)
+		_modals.apply_responsive_layout(m, vp, safe)
 
 
 # -------------------------------------------------------------------------

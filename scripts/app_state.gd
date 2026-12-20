@@ -1,13 +1,18 @@
 extends Node
 ## Global application state, poem database, filtering, favorites, and persistent settings.
 
+const SecureStore := preload("res://scripts/secure_secret_store.gd")
+
 signal playlist_changed
 signal current_poem_changed(poem: Dictionary)
 signal favorites_changed
 signal settings_changed
 signal status_message(msg: String)
+signal api_key_storage_state_changed
 
 const SAVE_KEY := "suiko_uta_save_v1"
+const LOCAL_SETTINGS_PATH := "user://suiko_uta_settings_v1.json"
+const GEMINI_API_KEY_SECRET_NAME := "gemini_api_key"
 
 const ALL_MODES := ["classic", "creative", "favorites"]
 const AI_CREATIVE_MODES := ["creative_only", "both", "realtime", "off"]
@@ -117,6 +122,8 @@ const DEFAULT_SETTINGS := {
 	"bgm_index": 0,
 	"bgm_volume": 0.5,
 	"sfx_volume": 0.5,
+	"bgm_muted": false,
+	"web_remember_api_key": false,
 	"window_mode": "maximized", # "maximized", "fullscreen", or "windowed" (PC desktop only)
 }
 
@@ -147,16 +154,35 @@ var _shuffle_history_pos: int = -1
 var _unsub_auto_save: Callable
 var _last_non_fullscreen_mode: String = "maximized"
 
+# API キー保護ストレージの状態（UI 表示・非同期完了管理用）
+var api_key_saved_in_secure_store: bool = false
+var api_key_storage_busy: bool = false
+var api_key_storage_status: String = ""
+var api_key_storage_error: String = ""
+var _saved_wants_ai_realtime_every: bool = false
+var _secure_api_key_op_seq: int = 0
+
 
 func _ready() -> void:
 	_load_databases()
 	_rebuild_playlist(false)
+	# デスクトップ・モバイル・単体 Web では起動直後に同期で前回設定を復元する
+	if not _has_pillowfort_bridge():
+		var local_payload := _load_local_settings_payload()
+		if not local_payload.is_empty():
+			_apply_loaded_payload(local_payload)
 	call_deferred("apply_window_mode", str(settings.get("window_mode", "maximized")), true)
 	_hydrate_from_storage()
 	_start_auto_save()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
+		save_now()
+
+
 func _exit_tree() -> void:
+	save_now()
 	if _unsub_auto_save.is_valid():
 		_unsub_auto_save.call()
 
@@ -194,21 +220,30 @@ func _load_json(path: String) -> Variant:
 
 
 func _hydrate_from_storage() -> void:
-	var res: Dictionary = await PillowfortStorage.get_value(SAVE_KEY, null)
-	if not is_inside_tree():
-		return
-	if not res.get("ok", false) or not (res.get("data") is Dictionary):
-		return
-	var raw: Dictionary = res["data"]
+	if _has_pillowfort_bridge():
+		var res: Dictionary = await PillowfortStorage.get_value(SAVE_KEY, null)
+		if not is_inside_tree():
+			return
+		if res.get("ok", false) and (res.get("data") is Dictionary):
+			_apply_loaded_payload(res["data"])
+	await _hydrate_secure_api_key()
+
+
+func _apply_loaded_payload(raw: Dictionary) -> void:
 	var saved_settings: Variant = raw.get("settings")
 	if saved_settings is Dictionary:
 		for key in DEFAULT_SETTINGS.keys():
+			if key == "gemini_api_key":
+				# 一般設定ファイル・クラウド同期からは API キーを一切読み込まない
+				continue
 			if saved_settings.has(key):
 				settings[key] = saved_settings[key]
-	# Clamp numeric fields safely
+	# 数値・真偽値フィールドを安全にクランプ・正規化
 	settings["bgm_index"] = clampi(int(_finite_float(settings.get("bgm_index"), 0.0)), 0, AudioManager.BGM_TRACKS.size() - 1)
 	settings["bgm_volume"] = clampf(_finite_float(settings.get("bgm_volume"), 0.5), 0.0, 1.0)
 	settings["sfx_volume"] = clampf(_finite_float(settings.get("sfx_volume"), 0.5), 0.0, 1.0)
+	settings["bgm_muted"] = bool(settings.get("bgm_muted", false))
+	settings["web_remember_api_key"] = bool(settings.get("web_remember_api_key", false))
 	settings["speech_rate"] = clampf(_finite_float(settings.get("speech_rate"), 0.85), 0.5, 1.5)
 	settings["poem_interval"] = clampf(_finite_float(settings.get("poem_interval"), 7.0), 2.0, 20.0)
 	settings["aivis_speaker"] = int(_finite_float(settings.get("aivis_speaker"), 888753760.0))
@@ -237,13 +272,12 @@ func _hydrate_from_storage() -> void:
 	settings["gemini_voice"] = get_gemini_voice()
 	settings["gemini_style"] = get_gemini_style()
 	settings["gemini_llm_model"] = get_gemini_llm_model()
-	# 再起動時は API キーが空のため、毎回生成モードが保存されていた場合は「AI創作のみ」へフォールバックする
-	if bool(settings.get("ai_realtime_every", false)) and not has_gemini_api_key():
+	# API キーの非同期復元が終わるまでは毎回生成フラグを一時退避しておく
+	_saved_wants_ai_realtime_every = bool(settings.get("ai_realtime_every", false))
+	if _saved_wants_ai_realtime_every and not has_gemini_api_key():
 		settings["ai_realtime_every"] = false
-		settings["modes"] = ["creative"]
-		settings["mode"] = "creative"
 	else:
-		settings["ai_realtime_every"] = bool(settings.get("ai_realtime_every", false)) and has_gemini_api_key()
+		settings["ai_realtime_every"] = _saved_wants_ai_realtime_every and has_gemini_api_key()
 	_normalize_filter_settings()
 
 	var saved_favs: Variant = raw.get("favorites")
@@ -257,6 +291,285 @@ func _hydrate_from_storage() -> void:
 	_rebuild_playlist(true)
 	settings_changed.emit()
 	favorites_changed.emit()
+
+
+func _has_pillowfort_bridge() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	return JavaScriptBridge.get_interface("pillowfortGodotBridge") != null
+
+
+func _load_local_settings_payload() -> Dictionary:
+	if OS.has_feature("web"):
+		return _load_web_local_storage_payload()
+	if not FileAccess.file_exists(LOCAL_SETTINGS_PATH):
+		return {}
+	var f := FileAccess.open(LOCAL_SETTINGS_PATH, FileAccess.READ)
+	if f == null:
+		return {}
+	var text := f.get_as_text()
+	f.close()
+	var parsed: Variant = JSON.parse_string(text)
+	return parsed if parsed is Dictionary else {}
+
+
+func _save_local_settings_payload(payload: Dictionary) -> void:
+	var json_str := JSON.stringify(payload)
+	if OS.has_feature("web"):
+		_save_web_local_storage_payload(json_str)
+		return
+	var abs_path := ProjectSettings.globalize_path(LOCAL_SETTINGS_PATH)
+	var tmp_path := abs_path + ".tmp"
+	var f := FileAccess.open(tmp_path, FileAccess.WRITE)
+	if f == null:
+		push_warning("[AppState] ローカル設定ファイルの一時書き込みに失敗しました: %s" % tmp_path)
+		return
+	f.store_string(json_str)
+	f.flush()
+	f.close()
+	if FileAccess.file_exists(abs_path):
+		DirAccess.remove_absolute(abs_path)
+	var err := DirAccess.rename_absolute(tmp_path, abs_path)
+	if err != OK:
+		push_warning("[AppState] ローカル設定ファイルの置換に失敗しました: err=%d" % err)
+
+
+func _load_web_local_storage_payload() -> Dictionary:
+	var raw_val: Variant = JavaScriptBridge.eval(
+		"(function(){try{return window.localStorage.getItem('%s')||'';}catch(e){return '';}})()" % SAVE_KEY,
+		true
+	)
+	var raw_str := str(raw_val) if raw_val != null else ""
+	if raw_str.is_empty():
+		return {}
+	var parsed: Variant = JSON.parse_string(raw_str)
+	return parsed if parsed is Dictionary else {}
+
+
+func _save_web_local_storage_payload(json_str: String) -> void:
+	var b64 := Marshalls.raw_to_base64(json_str.to_utf8_buffer())
+	JavaScriptBridge.eval(
+		"(function(){try{var bin=atob('%s');var bytes=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);var txt=new TextDecoder().decode(bytes);window.localStorage.setItem('%s',txt);}catch(e){}})()" % [b64, SAVE_KEY],
+		true
+	)
+
+
+func _hydrate_secure_api_key() -> void:
+	if SecureStore.is_web_opt_in_platform() and not bool(settings.get("web_remember_api_key", false)):
+		api_key_saved_in_secure_store = false
+		api_key_storage_busy = false
+		api_key_storage_error = ""
+		api_key_storage_status = "セッション中のみ保持（ブラウザ保存 OFF）"
+		_finalize_ai_realtime_after_key_load()
+		api_key_storage_state_changed.emit()
+		return
+
+	_secure_api_key_op_seq += 1
+	var op_seq := _secure_api_key_op_seq
+	api_key_storage_busy = true
+	api_key_storage_error = ""
+	api_key_storage_status = "保護ストレージから API キーを確認中..."
+	api_key_storage_state_changed.emit()
+
+	var res: Dictionary = await SecureStore.load_secret_async(GEMINI_API_KEY_SECRET_NAME)
+	if not is_inside_tree() or op_seq != _secure_api_key_op_seq:
+		return
+
+	api_key_storage_busy = false
+	if bool(res.get("ok", false)):
+		if bool(res.get("found", false)):
+			var restored := str(res.get("value", "")).strip_edges()
+			if not restored.is_empty():
+				settings["gemini_api_key"] = restored
+				api_key_saved_in_secure_store = true
+				api_key_storage_error = ""
+				api_key_storage_status = "%s に安全に保存済み" % SecureStore.get_backend_label()
+			else:
+				api_key_saved_in_secure_store = false
+				api_key_storage_status = "未保存"
+		else:
+			api_key_saved_in_secure_store = false
+			api_key_storage_status = "未保存"
+	else:
+		api_key_saved_in_secure_store = false
+		api_key_storage_error = str(res.get("error", "保護ストレージから読み込めませんでした"))
+		api_key_storage_status = "保護ストレージ利用不可（セッション中のみ保持）"
+		push_warning("[AppState] APIキー保護ストレージの読み込み失敗: %s" % api_key_storage_error)
+
+	_finalize_ai_realtime_after_key_load()
+	settings_changed.emit()
+	api_key_storage_state_changed.emit()
+
+
+func _finalize_ai_realtime_after_key_load() -> void:
+	if not _saved_wants_ai_realtime_every:
+		return
+	_saved_wants_ai_realtime_every = false
+	if has_gemini_api_key():
+		settings["ai_realtime_every"] = true
+		settings["modes"] = ["creative"]
+		settings["mode"] = "creative"
+		_normalize_filter_settings()
+		_rebuild_playlist(false)
+		playlist_changed.emit()
+	else:
+		settings["ai_realtime_every"] = false
+		settings["modes"] = ["creative"]
+		settings["mode"] = "creative"
+		_normalize_filter_settings()
+		_rebuild_playlist(true)
+
+
+func is_web_api_key_opt_in_available() -> bool:
+	return SecureStore.is_web_opt_in_platform() and SecureStore.is_web_crypto_available()
+
+
+func get_api_key_storage_summary() -> String:
+	if not api_key_storage_error.is_empty():
+		return "警告: %s（セッション中のみ保持）" % api_key_storage_error
+	if not api_key_storage_status.is_empty():
+		return api_key_storage_status
+	if SecureStore.is_web_opt_in_platform() and not bool(settings.get("web_remember_api_key", false)):
+		return "セッション中のみ保持（ブラウザ保存 OFF）"
+	if api_key_saved_in_secure_store:
+		return "%s に安全に保存済み" % SecureStore.get_backend_label()
+	if has_gemini_api_key():
+		return "未保存（編集中・セッション中のみ保持）"
+	return "未保存"
+
+
+func save_gemini_api_key_securely(raw_key: String, notify_toast: bool = true) -> Dictionary:
+	var trimmed := raw_key.strip_edges()
+	settings["gemini_api_key"] = trimmed
+
+	if trimmed.is_empty():
+		return await delete_gemini_api_key_securely(notify_toast)
+
+	# Web 版でオプトイン OFF の場合は永続化せずメモリ保持のみ
+	if SecureStore.is_web_opt_in_platform() and not bool(settings.get("web_remember_api_key", false)):
+		api_key_saved_in_secure_store = false
+		api_key_storage_busy = false
+		api_key_storage_error = ""
+		api_key_storage_status = "セッション中のみ保持（ブラウザ保存 OFF）"
+		settings_changed.emit()
+		api_key_storage_state_changed.emit()
+		if notify_toast:
+			status_message.emit("APIキーを設定しました（このセッション中のみ有効）")
+		return {"ok": true, "saved": false, "error": ""}
+
+	_secure_api_key_op_seq += 1
+	var op_seq := _secure_api_key_op_seq
+	api_key_storage_busy = true
+	api_key_storage_error = ""
+	api_key_storage_status = "保護ストレージへ安全に保存中..."
+	api_key_storage_state_changed.emit()
+
+	var res: Dictionary = await SecureStore.save_secret_async(GEMINI_API_KEY_SECRET_NAME, trimmed)
+	if not is_inside_tree() or op_seq != _secure_api_key_op_seq:
+		return res
+
+	api_key_storage_busy = false
+	if bool(res.get("ok", false)):
+		api_key_saved_in_secure_store = true
+		api_key_storage_error = ""
+		api_key_storage_status = "%s に安全に保存済み" % SecureStore.get_backend_label()
+		if notify_toast:
+			status_message.emit("APIキーを安全に保存しました")
+	else:
+		# Fail-Closed: 安全に保存できない場合はディスクへ書かずメモリ保持のみ
+		api_key_saved_in_secure_store = false
+		api_key_storage_error = str(res.get("error", "保護ストレージへ保存できませんでした"))
+		api_key_storage_status = "保護ストレージ保存失敗（セッション中のみ保持）"
+		push_warning("[AppState] APIキー保護ストレージへの保存失敗: %s" % api_key_storage_error)
+		if notify_toast:
+			status_message.emit("安全な保存に失敗したため、このセッション中のみ保持します")
+
+	settings_changed.emit()
+	api_key_storage_state_changed.emit()
+	return res
+
+
+func delete_gemini_api_key_securely(notify_toast: bool = true) -> Dictionary:
+	settings["gemini_api_key"] = ""
+	var switched_mode := false
+	if bool(settings.get("ai_realtime_every", false)):
+		settings["ai_realtime_every"] = false
+		settings["modes"] = ["creative"]
+		settings["mode"] = "creative"
+		_normalize_filter_settings()
+		_rebuild_playlist(true)
+		switched_mode = true
+		save_now()
+
+	_secure_api_key_op_seq += 1
+	var op_seq := _secure_api_key_op_seq
+	api_key_storage_busy = true
+	api_key_storage_error = ""
+	api_key_storage_status = "保護ストレージから削除中..."
+	api_key_storage_state_changed.emit()
+
+	var res: Dictionary = await SecureStore.delete_secret_async(GEMINI_API_KEY_SECRET_NAME)
+	if not is_inside_tree() or op_seq != _secure_api_key_op_seq:
+		return res
+
+	api_key_storage_busy = false
+	api_key_saved_in_secure_store = false
+	if bool(res.get("ok", false)):
+		api_key_storage_error = ""
+		if SecureStore.is_web_opt_in_platform() and not bool(settings.get("web_remember_api_key", false)):
+			api_key_storage_status = "未保存（ブラウザ保存 OFF）"
+		else:
+			api_key_storage_status = "未保存"
+		if notify_toast:
+			if switched_mode:
+				status_message.emit("APIキーを削除し、「AI創作のみ」に切り替えました")
+			else:
+				status_message.emit("保存済みのAPIキーを削除しました")
+	else:
+		api_key_storage_error = str(res.get("error", "削除に失敗しました"))
+		api_key_storage_status = "保護ストレージの削除に失敗"
+		if notify_toast:
+			status_message.emit("APIキーの削除中にエラーが発生しました")
+
+	settings_changed.emit()
+	api_key_storage_state_changed.emit()
+	return res
+
+
+func set_web_remember_api_key(enabled: bool) -> void:
+	if not SecureStore.is_web_opt_in_platform():
+		return
+	if enabled and not SecureStore.is_web_crypto_available():
+		settings["web_remember_api_key"] = false
+		api_key_storage_error = "この環境ではブラウザの暗号化ストレージを利用できません"
+		api_key_storage_state_changed.emit()
+		status_message.emit("このブラウザ環境では安全な暗号化保存を利用できません")
+		return
+	settings["web_remember_api_key"] = enabled
+	save_now()
+	if enabled:
+		var cur_key := str(settings.get("gemini_api_key", "")).strip_edges()
+		if not cur_key.is_empty():
+			await save_gemini_api_key_securely(cur_key, true)
+		else:
+			api_key_storage_error = ""
+			api_key_storage_status = "未保存（入力後に暗号化保存されます）"
+			api_key_storage_state_changed.emit()
+	else:
+		# OFF にしたら即座に IndexedDB から暗号化キーと暗号文を破棄する（メモリ上のキーは維持）
+		_secure_api_key_op_seq += 1
+		var op_seq := _secure_api_key_op_seq
+		api_key_storage_busy = true
+		api_key_storage_state_changed.emit()
+		await SecureStore.delete_secret_async(GEMINI_API_KEY_SECRET_NAME)
+		if not is_inside_tree() or op_seq != _secure_api_key_op_seq:
+			return
+		api_key_storage_busy = false
+		api_key_saved_in_secure_store = false
+		api_key_storage_error = ""
+		api_key_storage_status = "セッション中のみ保持（ブラウザ保存 OFF）"
+		api_key_storage_state_changed.emit()
+		status_message.emit("ブラウザに保存されていたAPIキーを削除しました")
 
 
 func is_valid_poem_font(font_id: String) -> bool:
@@ -406,7 +719,7 @@ func _finite_float(val: Variant, fallback: float) -> float:
 
 
 func _build_save_payload() -> Dictionary:
-	# Persist non-sensitive preferences + favorites (keep API key in memory only)
+	# 非機密の設定値とお気に入りのみを保存対象にする（APIキーは絶対に一般設定・クラウドへ含めない）
 	var clean_settings: Dictionary = settings.duplicate(true)
 	clean_settings["gemini_api_key"] = ""
 	return {
@@ -423,7 +736,11 @@ func _start_auto_save() -> void:
 
 
 func save_now() -> void:
-	PillowfortStorage.set_value(SAVE_KEY, _build_save_payload())
+	var payload := _build_save_payload()
+	if _has_pillowfort_bridge():
+		PillowfortStorage.set_value(SAVE_KEY, payload)
+	else:
+		_save_local_settings_payload(payload)
 
 
 func get_current_poem() -> Dictionary:

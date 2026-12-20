@@ -19,6 +19,8 @@ builds/
 export/
 exports/
 dist/
+android/build/
+android/.build_version
 
 # OS / Editor temporary files
 .DS_Store
