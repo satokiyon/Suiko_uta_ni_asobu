@@ -16,6 +16,7 @@ enum SegState {
 	SPEAKING,
 	PAUSING,
 	WAITING_HTTP,
+	WAITING_TTS_INIT,
 }
 
 var is_playing: bool = false
@@ -92,6 +93,20 @@ var _prefetch_condition_key: String = ""
 var _web_onend_cb: Variant = null
 var _web_onerror_cb: Variant = null
 
+# OS 標準 TTS（Android / Windows / macOS 等）の発話 ID・初期化待機状態
+var _native_utterance_id: int = 0
+var _active_native_utterance_id: int = -1
+var _native_tts_started: bool = false
+var _native_tts_init_elapsed: float = 0.0
+var _native_tts_init_poll: float = 0.0
+var _native_tts_pending_text: String = ""
+var _native_tts_pending_lang: String = "ja-JP"
+var _native_tts_pending_rate: float = 0.85
+var _native_tts_missing_notified: Dictionary = {} # lang_code -> true
+
+const NATIVE_TTS_INIT_TIMEOUT := 2.0
+const NATIVE_TTS_INIT_POLL_INTERVAL := 0.2
+
 
 func _ready() -> void:
 	_voice_player = AudioStreamPlayer.new()
@@ -129,6 +144,21 @@ func _ready() -> void:
 	_http_llm.timeout = 60.0
 	_http_llm.request_completed.connect(_on_llm_http_completed)
 	add_child(_http_llm)
+
+	if _is_native_os_tts_available():
+		# Android 等で発話開始・完了・キャンセルを確実に検知するためコールバックを登録する
+		DisplayServer.tts_set_utterance_callback(
+			DisplayServer.TTS_UTTERANCE_STARTED,
+			func(utterance_id: int) -> void: call_deferred("_on_native_utterance_started", utterance_id)
+		)
+		DisplayServer.tts_set_utterance_callback(
+			DisplayServer.TTS_UTTERANCE_ENDED,
+			func(utterance_id: int) -> void: call_deferred("_on_native_utterance_done", utterance_id)
+		)
+		DisplayServer.tts_set_utterance_callback(
+			DisplayServer.TTS_UTTERANCE_CANCELED,
+			func(utterance_id: int) -> void: call_deferred("_on_native_utterance_done", utterance_id)
+		)
 
 
 func _process(delta: float) -> void:
@@ -179,6 +209,20 @@ func _process(delta: float) -> void:
 	if _seg_state == SegState.WAITING_HTTP:
 		return
 
+	if _seg_state == SegState.WAITING_TTS_INIT:
+		_native_tts_init_elapsed += delta
+		_native_tts_init_poll += delta
+		if _native_tts_init_poll >= NATIVE_TTS_INIT_POLL_INTERVAL or _native_tts_init_elapsed >= NATIVE_TTS_INIT_TIMEOUT:
+			_native_tts_init_poll = 0.0
+			var voices_ready := not DisplayServer.tts_get_voices().is_empty()
+			if voices_ready or _native_tts_init_elapsed >= NATIVE_TTS_INIT_TIMEOUT:
+				var p_text := _native_tts_pending_text
+				var p_lang := _native_tts_pending_lang
+				var p_rate := _native_tts_pending_rate
+				_native_tts_pending_text = ""
+				_speak_native_os_segment(p_text, p_lang, p_rate, false)
+		return
+
 	if _seg_state == SegState.SPEAKING:
 		_seg_elapsed += delta
 		_emit_segment_progress()
@@ -197,8 +241,11 @@ func _process(delta: float) -> void:
 					_finish_current_segment()
 				elif _seg_elapsed >= soft_limit and (win == null or win.speechSynthesis == null or not bool(win.speechSynthesis.speaking)):
 					_finish_current_segment()
-			elif (OS.has_feature("windows") or OS.has_feature("macos")) and DisplayServer.has_feature(DisplayServer.FEATURE_TEXT_TO_SPEECH):
-				if _seg_elapsed >= 0.25 and not DisplayServer.tts_is_speaking():
+			elif _is_native_os_tts_available():
+				# 主経路は TTS_UTTERANCE_ENDED コールバック。Android で発話開始前に誤終了しないよう
+				# ポーリングは開始検知後（または一定の初期待機後）のみ使用する。
+				var poll_ready := _native_tts_started or _seg_elapsed >= (1.2 if OS.has_feature("android") else 0.35)
+				if poll_ready and _seg_elapsed >= 0.25 and not DisplayServer.tts_is_speaking():
 					_finish_current_segment()
 				elif _seg_elapsed >= maxf(_seg_est_duration * 2.5 + 3.0, 8.0):
 					_finish_current_segment()
@@ -427,11 +474,12 @@ func pause_recital() -> void:
 	if _voice_player.playing:
 		_voice_player.stream_paused = true
 		_resume_needs_retrigger = false
-	elif _seg_state == SegState.SPEAKING or _seg_state == SegState.WAITING_HTTP:
+	elif _seg_state == SegState.SPEAKING or _seg_state == SegState.WAITING_HTTP or _seg_state == SegState.WAITING_TTS_INIT:
 		if _http_tts != null:
 			_http_tts.cancel_request()
 		_waiting_for_aivis_prefetch_key = ""
 		_aivis_stage = 0
+		_native_tts_pending_text = ""
 		_resume_needs_retrigger = true
 	_stop_native_tts()
 
@@ -481,6 +529,11 @@ func stop_recital() -> void:
 	_aivis_current_cache_key = ""
 	_waiting_for_gemini_prefetch_key = ""
 	_gemini_current_cache_key = ""
+	_active_native_utterance_id = -1
+	_native_tts_started = false
+	_native_tts_init_elapsed = 0.0
+	_native_tts_init_poll = 0.0
+	_native_tts_pending_text = ""
 	if _voice_player != null:
 		_voice_player.stop()
 		_voice_player.stream_paused = false
@@ -489,7 +542,150 @@ func stop_recital() -> void:
 	_stop_native_tts()
 
 
+func _is_native_os_tts_available() -> bool:
+	return not OS.has_feature("web") and DisplayServer.has_feature(DisplayServer.FEATURE_TEXT_TO_SPEECH)
+
+
+## 音声言語を日本語（ja-JP）と中国語（zh-CN）の 2 言語に厳密限定する。
+## 中国語は漢詩かつ設定で中国語読み上げ（zh / zh_ja）を選んだ中国語フェーズのみ許可する。
+func _resolve_recital_lang_code(requested_lang: String) -> String:
+	var ptype := str(_current_poem.get("type", ""))
+	var kanshi_lang := str(AppState.settings.get("kanshi_lang", "ja"))
+	var allow_zh := (
+		requested_lang == "zh-CN"
+		and ptype == "kanshi"
+		and current_phase != "meaning"
+		and (kanshi_lang == "zh" or kanshi_lang == "zh_ja")
+	)
+	return "zh-CN" if allow_zh else "ja-JP"
+
+
+## 対象言語（日本語または中国語のみ）の OS TTS ボイス ID をローカル音声優先で自動選択する
+func _pick_native_tts_voice(lang_code: String) -> String:
+	var target_lang := "zh-CN" if lang_code == "zh-CN" else "ja-JP"
+	var candidates: Array[String] = []
+	var seen: Dictionary = {}
+
+	var add_candidate := func(vid: String) -> void:
+		var trimmed := vid.strip_edges()
+		if trimmed.is_empty() or seen.has(trimmed):
+			return
+		seen[trimmed] = true
+		candidates.append(trimmed)
+
+	# 1. 完全一致 / 2文字言語コード一致で取得
+	for vid in DisplayServer.tts_get_voices_for_language(target_lang):
+		add_candidate.call(str(vid))
+	for vid in DisplayServer.tts_get_voices_for_language(target_lang.left(2)):
+		add_candidate.call(str(vid))
+
+	# 2. Android 等で 3 文字コード（jpn / zho / cmn）が使われる場合に備え全一覧から対象言語のみ抽出
+	var all_voices := DisplayServer.tts_get_voices()
+	for v_var in all_voices:
+		if not (v_var is Dictionary):
+			continue
+		var v: Dictionary = v_var
+		var v_id := str(v.get("id", ""))
+		var v_lang := str(v.get("language", "")).to_lower().replace("_", "-")
+		if target_lang == "ja-JP":
+			if v_lang == "ja" or v_lang.begins_with("ja-") or v_lang == "jpn" or v_lang.begins_with("jpn-"):
+				add_candidate.call(v_id)
+		else:
+			if (
+				v_lang == "zh" or v_lang.begins_with("zh-")
+				or v_lang == "zho" or v_lang.begins_with("zho-")
+				or v_lang == "cmn" or v_lang.begins_with("cmn-")
+			):
+				add_candidate.call(v_id)
+
+	if candidates.is_empty():
+		return ""
+
+	# オフラインで低遅延・安定再生できるローカル音声を優先する（Google TTS の -network 音声より優先）
+	var best_id: String = candidates[0]
+	var best_score: int = -1000
+	for vid in candidates:
+		var low := vid.to_lower().replace("_", "-")
+		var score := 0
+		var is_network := low.contains("-network") or low.ends_with("network")
+		var is_local := low.contains("-local") or low.ends_with("local")
+		if is_local and not is_network:
+			score += 30
+		elif not is_network:
+			score += 20
+		if target_lang == "ja-JP":
+			if low.contains("ja-jp") or low.contains("jpn-jpn"):
+				score += 5
+		else:
+			# 漢詩の中国語は普通話（簡体字圏 zh-CN / cmn-CN / hans）を優先
+			if low.contains("zh-cn") or low.contains("cmn-cn") or low.contains("hans"):
+				score += 5
+		if score > best_score:
+			best_score = score
+			best_id = vid
+	return best_id
+
+
+func _speak_native_os_segment(text: String, lang_code: String, rate: float, allow_init_retry: bool) -> void:
+	var target_lang := _resolve_recital_lang_code(lang_code)
+	var voice_id := _pick_native_tts_voice(target_lang)
+
+	# Android 起動直後は TextToSpeech の非同期初期化が完了していないことがあるため短時間リトライする
+	if voice_id.is_empty() and allow_init_retry and DisplayServer.tts_get_voices().is_empty():
+		_seg_state = SegState.WAITING_TTS_INIT
+		_seg_using_native_tts = false
+		_native_tts_init_elapsed = 0.0
+		_native_tts_init_poll = 0.0
+		_native_tts_pending_text = text
+		_native_tts_pending_lang = target_lang
+		_native_tts_pending_rate = rate
+		return
+
+	if voice_id.is_empty():
+		# 対象言語の音声が端末にない場合は他言語へフォールバックせず案内してタイマー進行する
+		_seg_state = SegState.SPEAKING
+		_seg_using_native_tts = false
+		if not _native_tts_missing_notified.has(target_lang):
+			_native_tts_missing_notified[target_lang] = true
+			if target_lang == "zh-CN":
+				AppState.status_message.emit("端末に中国語TTS音声がないため無音で進行します（端末の読み上げ設定で追加可能）")
+			else:
+				AppState.status_message.emit("端末の日本語TTS音声が見つかりません（端末のテキスト読み上げ設定をご確認ください）")
+		return
+
+	_native_utterance_id += 1
+	var uid := _native_utterance_id
+	_active_native_utterance_id = uid
+	_native_tts_started = false
+	DisplayServer.tts_stop()
+	var volume := 90 if OS.has_feature("android") else 70
+	DisplayServer.tts_speak(text, voice_id, volume, 0.95, rate, uid, true)
+	_seg_state = SegState.SPEAKING
+	_seg_using_native_tts = true
+
+
+func _on_native_utterance_started(utterance_id: int) -> void:
+	if not is_playing or is_paused:
+		return
+	if _seg_state != SegState.SPEAKING or not _seg_using_native_tts:
+		return
+	if utterance_id == _active_native_utterance_id:
+		_native_tts_started = true
+
+
+func _on_native_utterance_done(utterance_id: int) -> void:
+	if not is_playing or is_paused:
+		return
+	if _seg_state != SegState.SPEAKING or not _seg_using_native_tts:
+		return
+	if utterance_id != _active_native_utterance_id:
+		return
+	_active_native_utterance_id = -1
+	_finish_current_segment()
+
+
 func _speak_default_segment(text: String, lang_code: String, rate: float) -> void:
+	var target_lang := _resolve_recital_lang_code(lang_code)
 	_seg_state = SegState.SPEAKING
 	_seg_using_voice_player = false
 	_seg_using_native_tts = false
@@ -500,7 +696,7 @@ func _speak_default_segment(text: String, lang_code: String, rate: float) -> voi
 			win.speechSynthesis.cancel()
 			var utt: Variant = JavaScriptBridge.create_object("SpeechSynthesisUtterance", text)
 			if utt != null:
-				utt.lang = lang_code
+				utt.lang = target_lang
 				utt.rate = rate
 				utt.pitch = 0.95
 				utt.volume = 0.95
@@ -519,13 +715,9 @@ func _speak_default_segment(text: String, lang_code: String, rate: float) -> voi
 				return
 		return
 
-	# Desktop OS TTS on Windows / macOS
-	if (OS.has_feature("windows") or OS.has_feature("macos")) and DisplayServer.has_feature(DisplayServer.FEATURE_TEXT_TO_SPEECH):
-		var voices := DisplayServer.tts_get_voices_for_language(lang_code.left(2))
-		if voices.size() > 0:
-			DisplayServer.tts_stop()
-			DisplayServer.tts_speak(text, voices[0], 70, 0.95, rate)
-			_seg_using_native_tts = true
+	# Android / Windows / macOS / iOS / Linux の OS 標準 TTS
+	if _is_native_os_tts_available():
+		_speak_native_os_segment(text, target_lang, rate, OS.has_feature("android"))
 
 
 func _on_web_utterance_done(token: int, seg_idx: int) -> void:
@@ -542,7 +734,11 @@ func _stop_native_tts() -> void:
 		if win != null and win.speechSynthesis != null:
 			win.speechSynthesis.cancel()
 		return
-	if (OS.has_feature("windows") or OS.has_feature("macos")) and DisplayServer.has_feature(DisplayServer.FEATURE_TEXT_TO_SPEECH):
+	if _is_native_os_tts_available():
+		# キャンセルコールバックが進行中セグメントへ誤反応しないよう発話 ID を進めてから停止する
+		_native_utterance_id += 1
+		_active_native_utterance_id = -1
+		_native_tts_started = false
 		DisplayServer.tts_stop()
 
 
