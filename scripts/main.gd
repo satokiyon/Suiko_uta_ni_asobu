@@ -1115,6 +1115,7 @@ func _on_settings_changed() -> void:
 
 func _on_tts_settings_changed_on_close() -> void:
 	TTSManager.cancel_gemini_prefetch()
+	TTSManager.cancel_aivis_prefetch()
 	if _in_title:
 		return
 	var poem := AppState.get_current_poem()

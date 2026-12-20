@@ -61,17 +61,20 @@ var _http_aivis_init: HTTPRequest
 var _http_llm: HTTPRequest
 var _aivis_stage: int = 0 # 0=idle, 1=audio_query, 2=synthesis, 3=gemini_38_tts, 4=gemini_25_tts_fallback
 
-# AivisSpeech の次句先読みキャッシュ・事前初期化状態
-var _aivis_prefetch_cache: Dictionary = {} # seg_index(int) -> AudioStreamWAV
+# AivisSpeech のバックグラウンド音声先読みキャッシュ（最大 24 句の LRU）および事前初期化状態
+const AIVIS_AUDIO_CACHE_MAX := 24
+var _aivis_audio_cache: Dictionary = {} # cache_key(String) -> AudioStreamWAV
+var _aivis_cache_order: Array[String] = []
 var _prefetch_token: int = 0
-var _prefetch_in_flight_index: int = -1
+var _prefetch_in_flight_key: String = ""
 var _prefetch_stage: int = 0 # 0=idle, 1=audio_query, 2=synthesis
-var _waiting_for_prefetch_index: int = -1
+var _waiting_for_aivis_prefetch_key: String = ""
+var _aivis_current_cache_key: String = ""
 var _aivis_last_warmup_key: String = ""
 var _aivis_warmup_in_flight_key: String = ""
 
-# Gemini TTS のバックグラウンド音声先読みキャッシュ（最大 6 件の LRU）
-const GEMINI_AUDIO_CACHE_MAX := 6
+# Gemini TTS のバックグラウンド音声先読みキャッシュ（最大 8 件の LRU）
+const GEMINI_AUDIO_CACHE_MAX := 8
 var _gemini_audio_cache: Dictionary = {} # cache_key(String) -> AudioStreamWAV
 var _gemini_cache_order: Array[String] = []
 var _gemini_prefetch_token: int = 0
@@ -257,7 +260,8 @@ func start_recital(poem: Dictionary) -> void:
 
 func _start_phase(phase: String, raw_text: String, lang_code: String) -> void:
 	_recital_token += 1
-	_clear_aivis_prefetch()
+	_waiting_for_aivis_prefetch_key = ""
+	_aivis_current_cache_key = ""
 	current_phase = phase
 	_current_lang_code = lang_code
 	_current_rate = clampf(float(AppState.settings.get("speech_rate", 0.85)), 0.5, 1.5)
@@ -426,7 +430,7 @@ func pause_recital() -> void:
 	elif _seg_state == SegState.SPEAKING or _seg_state == SegState.WAITING_HTTP:
 		if _http_tts != null:
 			_http_tts.cancel_request()
-		_clear_aivis_prefetch()
+		_waiting_for_aivis_prefetch_key = ""
 		_aivis_stage = 0
 		_resume_needs_retrigger = true
 	_stop_native_tts()
@@ -473,6 +477,8 @@ func stop_recital() -> void:
 	_resume_needs_retrigger = false
 	_use_single_shot_audio = false
 	_aivis_stage = 0
+	_waiting_for_aivis_prefetch_key = ""
+	_aivis_current_cache_key = ""
 	_waiting_for_gemini_prefetch_key = ""
 	_gemini_current_cache_key = ""
 	if _voice_player != null:
@@ -480,7 +486,6 @@ func stop_recital() -> void:
 		_voice_player.stream_paused = false
 	if _http_tts != null:
 		_http_tts.cancel_request()
-	_clear_aivis_prefetch()
 	_stop_native_tts()
 
 
@@ -570,28 +575,53 @@ func _on_aivis_init_completed(result: int, response_code: int, _headers: PackedS
 			_aivis_last_warmup_key = ""
 
 
-func _clear_aivis_prefetch() -> void:
-	_aivis_prefetch_cache.clear()
-	_prefetch_in_flight_index = -1
+func _build_aivis_cache_key(base_url: String, speaker: int, rate: float, text: String) -> String:
+	return "%s|%d|%.2f|%s" % [base_url, speaker, rate, text]
+
+
+func _put_aivis_cache(cache_key: String, wav: AudioStreamWAV) -> void:
+	if cache_key.is_empty() or wav == null:
+		return
+	_aivis_audio_cache[cache_key] = wav
+	var existing_idx := _aivis_cache_order.find(cache_key)
+	if existing_idx >= 0:
+		_aivis_cache_order.remove_at(existing_idx)
+	_aivis_cache_order.append(cache_key)
+	while _aivis_cache_order.size() > AIVIS_AUDIO_CACHE_MAX:
+		var oldest: String = _aivis_cache_order.pop_front()
+		_aivis_audio_cache.erase(oldest)
+
+
+func cancel_aivis_prefetch() -> void:
+	_prefetch_token += 1
+	_prefetch_in_flight_key = ""
 	_prefetch_stage = 0
-	_waiting_for_prefetch_index = -1
+	_waiting_for_aivis_prefetch_key = ""
 	if _http_prefetch != null:
 		_http_prefetch.cancel_request()
 
 
 func _speak_aivis_segment(text: String) -> void:
-	# 先読み済みキャッシュがあれば待ち時間なしで即再生する
-	if _aivis_prefetch_cache.has(_seg_index):
-		var cached_wav: AudioStreamWAV = _aivis_prefetch_cache[_seg_index]
-		_aivis_prefetch_cache.erase(_seg_index)
+	var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
+	var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
+	if base_url.is_empty():
+		_fallback_to_default = true
+		_speak_default_segment(text, _current_lang_code, _current_rate)
+		return
+	var cache_key := _build_aivis_cache_key(base_url, speaker, _current_rate, text)
+	_aivis_current_cache_key = cache_key
+
+	# 1. 先読み済み LRU キャッシュにヒットすれば待ち時間 0 秒で即再生する
+	if _aivis_audio_cache.has(cache_key):
+		var cached_wav: AudioStreamWAV = _aivis_audio_cache[cache_key]
 		if cached_wav != null:
 			_play_aivis_wav(cached_wav)
 			return
 
-	# ちょうど現在セグメントが先読み進行中なら二重送信せず完了を待つ
-	if _prefetch_stage > 0 and _prefetch_in_flight_index == _seg_index and _prefetch_token == _recital_token:
+	# 2. ちょうど同じキーがバックグラウンド先読み進行中なら二重送信せず完了を待つ
+	if _prefetch_stage > 0 and _prefetch_in_flight_key == cache_key:
 		_seg_state = SegState.WAITING_HTTP
-		_waiting_for_prefetch_index = _seg_index
+		_waiting_for_aivis_prefetch_key = cache_key
 		return
 
 	_request_aivis_segment_direct(text)
@@ -604,6 +634,7 @@ func _request_aivis_segment_direct(text: String) -> void:
 		_fallback_to_default = true
 		_speak_default_segment(text, _current_lang_code, _current_rate)
 		return
+	_aivis_current_cache_key = _build_aivis_cache_key(base_url, speaker, _current_rate, text)
 	_aivis_stage = 1
 	_seg_state = SegState.WAITING_HTTP
 	_http_request_token = _recital_token
@@ -627,96 +658,197 @@ func _play_aivis_wav(wav: AudioStreamWAV) -> void:
 	_seg_est_duration = maxf(0.4, wav.get_length())
 	_seg_using_voice_player = true
 	_seg_using_native_tts = false
-	# 現在句の再生中に次の句を裏で先読みする
-	_prefetch_aivis_segment(_seg_index + 1)
+	# 現在句の再生中に、残り句 → 現代語訳 → 次の詩の全句を裏で順に先読みする
+	_schedule_next_aivis_prefetch()
 
 
-func _prefetch_aivis_segment(seg_idx: int) -> void:
-	if _http_prefetch == null or not is_playing or is_paused or _fallback_to_default:
-		return
-	if _current_lang_code != "ja-JP":
+## 指定した詩について AivisSpeech で朗読する全セグメント文字列を順番に収集する
+func _collect_aivis_texts_for_poem(poem: Dictionary) -> PackedStringArray:
+	var texts := PackedStringArray()
+	if poem.is_empty():
+		return texts
+	var ptype := str(poem.get("type", ""))
+	var kanshi_lang := str(AppState.settings.get("kanshi_lang", "ja"))
+	# 漢詩で「中国語のみ（zh）」のときは AivisSpeech 対象外
+	if ptype == "kanshi" and kanshi_lang == "zh":
+		return texts
+	var ja_text := str(poem.get("text", "")).strip_edges()
+	if not ja_text.is_empty():
+		var segs := ReadingNormalizer.build_recital_segments(ja_text, ptype, "ja-JP", "poem")
+		for seg_item in segs:
+			if seg_item is Dictionary:
+				var t := str(seg_item.get("text", "")).strip_edges()
+				if not t.is_empty():
+					texts.append(t)
+	if bool(AppState.settings.get("read_meaning_tts", false)):
+		var meaning := str(poem.get("meaning", "")).strip_edges()
+		if not meaning.is_empty():
+			var m_segs := ReadingNormalizer.build_recital_segments(meaning, ptype, "ja-JP", "meaning")
+			for m_item in m_segs:
+				if m_item is Dictionary:
+					var mt := str(m_item.get("text", "")).strip_edges()
+					if not mt.is_empty():
+						texts.append(mt)
+	return texts
+
+
+## 優先順位に従って、未キャッシュの次の AivisSpeech 先読み対象テキストを 1 句だけ返す
+func _pick_next_aivis_prefetch_text(base_url: String, speaker: int, rate: float) -> String:
+	var candidates := PackedStringArray()
+
+	# 1. 現在フェーズの残り句（日本語フェーズ時）
+	if _current_lang_code == "ja-JP" and not _segments.is_empty():
+		var start_idx := maxi(0, _seg_index + 1)
+		for i in range(start_idx, _segments.size()):
+			var seg_item: Variant = _segments[i]
+			if seg_item is Dictionary:
+				var t := str(seg_item.get("text", "")).strip_edges()
+				if not t.is_empty():
+					candidates.append(t)
+
+	# 2. 同一詩内の次フェーズ（日本語のみ）
+	for entry_var in _phase_queue:
+		if not (entry_var is Dictionary):
+			continue
+		var entry: Dictionary = entry_var
+		if str(entry.get("lang_code", "ja-JP")) != "ja-JP":
+			continue
+		var norm_phase := "meaning" if str(entry.get("phase", "poem")) == "meaning" else "poem"
+		var p_segs := ReadingNormalizer.build_recital_segments(
+			str(entry.get("raw_text", "")),
+			str(_current_poem.get("type", "")),
+			"ja-JP",
+			norm_phase
+		)
+		for ps in p_segs:
+			if ps is Dictionary:
+				var pt := str(ps.get("text", "")).strip_edges()
+				if not pt.is_empty():
+					candidates.append(pt)
+
+	# 3. 同一詩内の現代語訳（ON 時）
+	if current_phase != "meaning" and bool(AppState.settings.get("read_meaning_tts", false)) and not _current_poem.is_empty():
+		var meaning := str(_current_poem.get("meaning", "")).strip_edges()
+		if not meaning.is_empty():
+			var m_segs := ReadingNormalizer.build_recital_segments(meaning, str(_current_poem.get("type", "")), "ja-JP", "meaning")
+			for ms in m_segs:
+				if ms is Dictionary:
+					var mt := str(ms.get("text", "")).strip_edges()
+					if not mt.is_empty():
+						candidates.append(mt)
+
+	# 4. 次の詩（通常・シャッフル時の次詩、または AI 毎回生成の裏先読み済み詩）の全句
+	var next_poem := AppState.peek_next_poem()
+	if next_poem.is_empty() and AppState.is_ai_realtime_every_enabled() and not _prefetched_realtime_poem.is_empty():
+		next_poem = _prefetched_realtime_poem
+	if not next_poem.is_empty():
+		var next_texts := _collect_aivis_texts_for_poem(next_poem)
+		for nt in next_texts:
+			candidates.append(nt)
+
+	for txt in candidates:
+		var k := _build_aivis_cache_key(base_url, speaker, rate, txt)
+		if not _aivis_audio_cache.has(k) and k != _prefetch_in_flight_key:
+			return txt
+	return ""
+
+
+## AivisSpeech のバックグラウンド直列先読みを 1 句進める
+func _schedule_next_aivis_prefetch() -> void:
+	if _http_prefetch == null or _fallback_to_default:
 		return
 	if str(AppState.settings.get("tts_engine", "default")) != "aivis":
 		return
-	if seg_idx < 0 or seg_idx >= _segments.size():
-		return
-	if _aivis_prefetch_cache.has(seg_idx) or _prefetch_stage != 0:
+	if _prefetch_stage != 0:
 		return
 	var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
-	var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
 	if base_url.is_empty():
 		return
-	var seg: Dictionary = _segments[seg_idx]
-	var txt := str(seg.get("text", ""))
-	if txt.is_empty():
+	var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
+	var rate := clampf(float(AppState.settings.get("speech_rate", 0.85)), 0.5, 1.5)
+	var next_txt := _pick_next_aivis_prefetch_text(base_url, speaker, rate)
+	if next_txt.is_empty():
 		return
-	_prefetch_token = _recital_token
-	_prefetch_in_flight_index = seg_idx
+
+	var cache_key := _build_aivis_cache_key(base_url, speaker, rate, next_txt)
+	_prefetch_token += 1
+	var req_token := _prefetch_token
+	_prefetch_in_flight_key = cache_key
 	_prefetch_stage = 1
 	_http_prefetch.timeout = 8.0
-	var url := "%s/audio_query?text=%s&speaker=%d" % [base_url, txt.uri_encode(), speaker]
+	_http_prefetch.set_meta("pre_token", req_token)
+	_http_prefetch.set_meta("pre_key", cache_key)
+	_http_prefetch.set_meta("pre_base_url", base_url)
+	_http_prefetch.set_meta("pre_speaker", speaker)
+	_http_prefetch.set_meta("pre_rate", rate)
+	var url := "%s/audio_query?text=%s&speaker=%d" % [base_url, next_txt.uri_encode(), speaker]
 	var err := _http_prefetch.request(url, PackedStringArray(), HTTPClient.METHOD_POST, "")
 	if err != OK:
-		_prefetch_in_flight_index = -1
+		_prefetch_in_flight_key = ""
 		_prefetch_stage = 0
 
 
 func _on_prefetch_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	var target_idx := _prefetch_in_flight_index
-	var cur_stage := _prefetch_stage
-	if _prefetch_token != _recital_token or not is_playing or is_paused or target_idx < 0:
-		_prefetch_in_flight_index = -1
-		_prefetch_stage = 0
+	var req_token := int(_http_prefetch.get_meta("pre_token", -1))
+	if req_token != _prefetch_token:
 		return
+	var cache_key := str(_http_prefetch.get_meta("pre_key", ""))
+	var cur_stage := _prefetch_stage
+	var base_url := str(_http_prefetch.get_meta("pre_base_url", ""))
+	var speaker := int(_http_prefetch.get_meta("pre_speaker", 888753760))
+	var rate := float(_http_prefetch.get_meta("pre_rate", 0.85))
 
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-		_prefetch_in_flight_index = -1
+		_prefetch_in_flight_key = ""
 		_prefetch_stage = 0
-		push_warning("[TTSManager] AivisSpeech 先読み失敗: seg=%d stage=%d result=%d code=%d" % [target_idx, cur_stage, result, response_code])
+		push_warning("[TTSManager] AivisSpeech 先読み失敗: stage=%d result=%d code=%d" % [cur_stage, result, response_code])
 		# 再生側がこの先読みを待っていた場合は通常経路で再試行する
-		if _waiting_for_prefetch_index == target_idx and _seg_index == target_idx and _seg_state == SegState.WAITING_HTTP:
-			_waiting_for_prefetch_index = -1
-			var seg: Dictionary = _segments[_seg_index]
-			_request_aivis_segment_direct(str(seg.get("text", "")))
+		if _waiting_for_aivis_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_HTTP:
+			_waiting_for_aivis_prefetch_key = ""
+			if _seg_index >= 0 and _seg_index < _segments.size():
+				var seg: Dictionary = _segments[_seg_index]
+				_request_aivis_segment_direct(str(seg.get("text", "")))
 		return
 
 	if cur_stage == 1:
-		var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
-		var speaker := int(AppState.settings.get("aivis_speaker", 888753760))
 		_prefetch_stage = 2
 		_http_prefetch.timeout = 60.0
 		var url := "%s/synthesis?speaker=%d" % [base_url, speaker]
 		var headers := PackedStringArray(["Content-Type: application/json"])
-		var synth_body := _apply_aivis_speed_scale(body)
+		var synth_body := _apply_aivis_speed_scale(body, rate)
 		var err := _http_prefetch.request(url, headers, HTTPClient.METHOD_POST, synth_body)
 		if err != OK:
-			_prefetch_in_flight_index = -1
+			_prefetch_in_flight_key = ""
 			_prefetch_stage = 0
-			if _waiting_for_prefetch_index == target_idx and _seg_index == target_idx and _seg_state == SegState.WAITING_HTTP:
-				_waiting_for_prefetch_index = -1
-				var seg: Dictionary = _segments[_seg_index]
-				_request_aivis_segment_direct(str(seg.get("text", "")))
+			if _waiting_for_aivis_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_HTTP:
+				_waiting_for_aivis_prefetch_key = ""
+				if _seg_index >= 0 and _seg_index < _segments.size():
+					var seg: Dictionary = _segments[_seg_index]
+					_request_aivis_segment_direct(str(seg.get("text", "")))
 	elif cur_stage == 2:
-		_prefetch_in_flight_index = -1
+		_prefetch_in_flight_key = ""
 		_prefetch_stage = 0
 		var wav := _parse_wav_bytes(body)
 		if wav != null:
-			if _waiting_for_prefetch_index == target_idx and _seg_index == target_idx and _seg_state == SegState.WAITING_HTTP:
-				_waiting_for_prefetch_index = -1
+			_put_aivis_cache(cache_key, wav)
+			if _waiting_for_aivis_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_HTTP:
+				_waiting_for_aivis_prefetch_key = ""
 				_play_aivis_wav(wav)
 			else:
-				_aivis_prefetch_cache[target_idx] = wav
-		elif _waiting_for_prefetch_index == target_idx and _seg_index == target_idx and _seg_state == SegState.WAITING_HTTP:
-			_waiting_for_prefetch_index = -1
-			var seg: Dictionary = _segments[_seg_index]
-			_request_aivis_segment_direct(str(seg.get("text", "")))
+				# 1 句の先読み完了後、次の未キャッシュ句へ直列連鎖する
+				_schedule_next_aivis_prefetch()
+		elif _waiting_for_aivis_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_HTTP:
+			_waiting_for_aivis_prefetch_key = ""
+			if _seg_index >= 0 and _seg_index < _segments.size():
+				var seg: Dictionary = _segments[_seg_index]
+				_request_aivis_segment_direct(str(seg.get("text", "")))
 
 
-func _apply_aivis_speed_scale(query_body: PackedByteArray) -> String:
+func _apply_aivis_speed_scale(query_body: PackedByteArray, rate_override: float = -1.0) -> String:
 	var raw := query_body.get_string_from_utf8()
 	var parsed: Variant = JSON.parse_string(raw)
 	if parsed is Dictionary:
-		parsed["speedScale"] = _current_rate
+		parsed["speedScale"] = rate_override if rate_override > 0.0 else _current_rate
 		return JSON.stringify(parsed)
 	return raw
 
@@ -841,46 +973,11 @@ func _start_gemini_single_shot(api_key: String) -> void:
 		_start_gemini_legacy_fallback(api_key)
 
 
-## 現在の朗読再生中に、次フェーズ（書き下し文 / 現代語訳）または次の詩の Gemini TTS 音声を裏で先取りする
-func _schedule_next_gemini_prefetch() -> void:
-	if str(AppState.settings.get("tts_engine", "default")) != "gemini":
-		return
-	var api_key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
-	if api_key.is_empty():
-		return
-
-	# 1. 同一詩内の次フェーズ（例：漢詩 zh_ja の書き下し文）
-	if not _phase_queue.is_empty():
-		var next_entry: Dictionary = _phase_queue[0]
-		var ptype := str(_current_poem.get("type", ""))
-		var next_phase := str(next_entry.get("phase", "poem"))
-		var norm_phase := "meaning" if next_phase == "meaning" else "poem"
-		var raw_txt := str(next_entry.get("raw_text", ""))
-		var lang_code := str(next_entry.get("lang_code", "ja-JP"))
-		_prefetch_gemini_for_raw(raw_txt, ptype, lang_code, norm_phase)
-		return
-
-	# 2. 同一詩内の現代語訳読み上げが ON の場合
-	if current_phase != "meaning" and bool(AppState.settings.get("read_meaning_tts", false)):
-		var meaning := str(_current_poem.get("meaning", "")).strip_edges()
-		if not meaning.is_empty():
-			_prefetch_gemini_for_raw(meaning, str(_current_poem.get("type", "")), "ja-JP", "meaning")
-			return
-
-	# 3. 次の詩（通常・シャッフル時の次詩、または AI 毎回生成の先読み済み詩）
-	var next_poem := AppState.peek_next_poem()
-	if next_poem.is_empty() and AppState.is_ai_realtime_every_enabled() and not _prefetched_realtime_poem.is_empty():
-		next_poem = _prefetched_realtime_poem
-	if not next_poem.is_empty():
-		prefetch_gemini_for_poem(next_poem)
-
-
-## 指定した詩の最初の朗読フェーズの Gemini TTS 音声をバックグラウンドで先取りする
-func prefetch_gemini_for_poem(poem: Dictionary) -> void:
+## 指定した詩について Gemini TTS で先読みすべき全フェーズ候補（本文・書き下し文・現代語訳）を順に収集する
+func _collect_gemini_targets_for_poem(poem: Dictionary) -> Array:
+	var targets: Array = []
 	if poem.is_empty():
-		return
-	if str(AppState.settings.get("tts_engine", "default")) != "gemini":
-		return
+		return targets
 	var ptype := str(poem.get("type", ""))
 	var kanshi_lang := str(AppState.settings.get("kanshi_lang", "ja"))
 	var ja_text := str(poem.get("text", "")).strip_edges()
@@ -888,10 +985,128 @@ func prefetch_gemini_for_poem(poem: Dictionary) -> void:
 	if zh_text.is_empty():
 		zh_text = str(poem.get("original", "")).strip_edges()
 
-	if ptype == "kanshi" and (kanshi_lang == "zh" or kanshi_lang == "zh_ja") and not zh_text.is_empty():
-		_prefetch_gemini_for_raw(zh_text, ptype, "zh-CN", "poem")
+	if ptype == "kanshi" and kanshi_lang == "zh_ja":
+		if not zh_text.is_empty():
+			targets.append({"raw_text": zh_text, "ptype": ptype, "lang_code": "zh-CN", "norm_phase": "poem"})
+		if not ja_text.is_empty():
+			targets.append({"raw_text": ja_text, "ptype": ptype, "lang_code": "ja-JP", "norm_phase": "poem"})
+	elif ptype == "kanshi" and kanshi_lang == "zh" and not zh_text.is_empty():
+		targets.append({"raw_text": zh_text, "ptype": ptype, "lang_code": "zh-CN", "norm_phase": "poem"})
 	elif not ja_text.is_empty():
-		_prefetch_gemini_for_raw(ja_text, ptype, "ja-JP", "poem")
+		targets.append({"raw_text": ja_text, "ptype": ptype, "lang_code": "ja-JP", "norm_phase": "poem"})
+
+	if bool(AppState.settings.get("read_meaning_tts", false)):
+		var meaning := str(poem.get("meaning", "")).strip_edges()
+		if not meaning.is_empty():
+			targets.append({"raw_text": meaning, "ptype": ptype, "lang_code": "ja-JP", "norm_phase": "meaning"})
+	return targets
+
+
+## 優先順位に従って、未キャッシュの次の Gemini TTS 先読み対象を 1 件返す
+func _pick_next_gemini_prefetch_target() -> Dictionary:
+	var voice_name := AppState.get_gemini_voice()
+	var style_id := AppState.get_gemini_style()
+	var candidates: Array = []
+
+	# 1. 同一詩内の次フェーズ（例：漢詩 zh_ja の書き下し文）
+	for entry_var in _phase_queue:
+		if not (entry_var is Dictionary):
+			continue
+		var entry: Dictionary = entry_var
+		var next_phase := str(entry.get("phase", "poem"))
+		var norm_phase := "meaning" if next_phase == "meaning" else "poem"
+		candidates.append({
+			"raw_text": str(entry.get("raw_text", "")),
+			"ptype": str(_current_poem.get("type", "")),
+			"lang_code": str(entry.get("lang_code", "ja-JP")),
+			"norm_phase": norm_phase,
+		})
+
+	# 2. 同一詩内の現代語訳（ON 時）
+	if current_phase != "meaning" and bool(AppState.settings.get("read_meaning_tts", false)) and not _current_poem.is_empty():
+		var meaning := str(_current_poem.get("meaning", "")).strip_edges()
+		if not meaning.is_empty():
+			candidates.append({
+				"raw_text": meaning,
+				"ptype": str(_current_poem.get("type", "")),
+				"lang_code": "ja-JP",
+				"norm_phase": "meaning",
+			})
+
+	# 3. 次の詩（通常・シャッフル時の次詩、または AI 毎回生成の先読み済み詩）の本文＋現代語訳
+	var next_poem := AppState.peek_next_poem()
+	if next_poem.is_empty() and AppState.is_ai_realtime_every_enabled() and not _prefetched_realtime_poem.is_empty():
+		next_poem = _prefetched_realtime_poem
+	if not next_poem.is_empty():
+		candidates.append_array(_collect_gemini_targets_for_poem(next_poem))
+
+	for cand_var in candidates:
+		var cand: Dictionary = cand_var
+		var raw_txt := str(cand.get("raw_text", "")).strip_edges()
+		if raw_txt.is_empty():
+			continue
+		var ptype := str(cand.get("ptype", ""))
+		var lang_code := str(cand.get("lang_code", "ja-JP"))
+		var norm_phase := str(cand.get("norm_phase", "poem"))
+		var segs := ReadingNormalizer.build_recital_segments(raw_txt, ptype, lang_code, norm_phase)
+		if segs.is_empty():
+			continue
+		var body_text := ReadingNormalizer.build_gemini_tts_body(segs, ptype, lang_code, norm_phase)
+		if body_text.is_empty():
+			continue
+		var cache_key := _build_gemini_cache_key(voice_name, style_id, lang_code, norm_phase, body_text)
+		if not _gemini_audio_cache.has(cache_key) and cache_key != _gemini_prefetch_in_flight_key:
+			return cand
+	return {}
+
+
+## 現在の朗読再生中に、次フェーズ（書き下し文 / 現代語訳）や次の詩の Gemini TTS 音声を順に裏先取りする
+func _schedule_next_gemini_prefetch() -> void:
+	if str(AppState.settings.get("tts_engine", "default")) != "gemini":
+		return
+	var api_key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
+	if api_key.is_empty():
+		return
+	if _gemini_prefetch_stage != 0:
+		return
+	var target := _pick_next_gemini_prefetch_target()
+	if target.is_empty():
+		return
+	_prefetch_gemini_for_raw(
+		str(target["raw_text"]),
+		str(target["ptype"]),
+		str(target["lang_code"]),
+		str(target["norm_phase"])
+	)
+
+
+## 指定した詩の最初の未キャッシュフェーズの Gemini TTS 音声をバックグラウンドで先取りする
+func prefetch_gemini_for_poem(poem: Dictionary) -> void:
+	if poem.is_empty():
+		return
+	if str(AppState.settings.get("tts_engine", "default")) != "gemini":
+		return
+	var targets := _collect_gemini_targets_for_poem(poem)
+	var voice_name := AppState.get_gemini_voice()
+	var style_id := AppState.get_gemini_style()
+	for t_var in targets:
+		var t: Dictionary = t_var
+		var raw_txt := str(t.get("raw_text", "")).strip_edges()
+		if raw_txt.is_empty():
+			continue
+		var ptype := str(t.get("ptype", ""))
+		var lang_code := str(t.get("lang_code", "ja-JP"))
+		var norm_phase := str(t.get("norm_phase", "poem"))
+		var segs := ReadingNormalizer.build_recital_segments(raw_txt, ptype, lang_code, norm_phase)
+		if segs.is_empty():
+			continue
+		var body_text := ReadingNormalizer.build_gemini_tts_body(segs, ptype, lang_code, norm_phase)
+		if body_text.is_empty():
+			continue
+		var cache_key := _build_gemini_cache_key(voice_name, style_id, lang_code, norm_phase, body_text)
+		if not _gemini_audio_cache.has(cache_key):
+			_prefetch_gemini_for_raw(raw_txt, ptype, lang_code, norm_phase)
+			return
 
 
 func _prefetch_gemini_for_raw(raw_text: String, ptype: String, lang_code: String, norm_phase: String) -> void:
@@ -1021,6 +1236,9 @@ func _on_gemini_prefetch_http_completed(result: int, response_code: int, _header
 				if _waiting_for_gemini_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_HTTP:
 					_waiting_for_gemini_prefetch_key = ""
 					_play_gemini_wav(wav)
+				else:
+					# 1 件の先読み完了後、次の未キャッシュ項目（現代語訳や次の詩）へ直列連鎖する
+					_schedule_next_gemini_prefetch()
 				return
 
 	push_warning("[TTSManager] Gemini TTS先読み失敗: stage=%d result=%d code=%d" % [finished_stage, result, response_code])
@@ -1083,7 +1301,7 @@ func _on_tts_http_completed(result: int, response_code: int, _headers: PackedStr
 			AppState.status_message.emit(msg)
 			_use_single_shot_audio = false
 			_fallback_to_default = true
-			_clear_aivis_prefetch()
+			cancel_aivis_prefetch()
 			_begin_current_segment()
 		return
 
@@ -1108,6 +1326,8 @@ func _on_tts_http_completed(result: int, response_code: int, _headers: PackedStr
 		_aivis_stage = 0
 		var wav := _parse_wav_bytes(body)
 		if wav != null:
+			if not _aivis_current_cache_key.is_empty():
+				_put_aivis_cache(_aivis_current_cache_key, wav)
 			_play_aivis_wav(wav)
 		else:
 			push_warning("[TTSManager] AivisSpeech WAV解析失敗: bytes=%d" % body.size())
@@ -1449,6 +1669,9 @@ func request_realtime_poem(ptype: String = "haiku", season: String = "秋", for_
 	var body := JSON.stringify({
 		"model": model_id,
 		"input": prompt,
+		"generation_config": {
+			"thinking_level": "medium",
+		},
 		"response_format": {
 			"type": "text",
 			"mime_type": "application/json",
@@ -1521,10 +1744,13 @@ func _on_llm_http_completed(result: int, response_code: int, _headers: PackedStr
 					"bg": str(preset.get("bg", "bg_tiger_bamboo")),
 				}
 				if was_prefetch:
-					# バックグラウンド先読み完了：通知を出さずに保持し、Gemini TTS 音声も続けて裏で先取りする
+					# バックグラウンド先読み完了：通知を出さずに保持し、Gemini TTS / AivisSpeech の音声も続けて裏で先取りする
 					_prefetched_realtime_poem = new_poem
-					if str(AppState.settings.get("tts_engine", "default")) == "gemini" and _gemini_prefetch_stage == 0:
-						prefetch_gemini_for_poem(new_poem)
+					var cur_engine := str(AppState.settings.get("tts_engine", "default"))
+					if cur_engine == "gemini":
+						_schedule_next_gemini_prefetch()
+					elif cur_engine == "aivis":
+						_schedule_next_aivis_prefetch()
 					return
 				AppState.add_realtime_poem(new_poem, not for_every_mode)
 				AppState.status_message.emit("Gemini AIが新しい詩を創作しました")

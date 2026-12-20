@@ -1203,6 +1203,40 @@ static func _collapse_spaces_to_comma(line: String) -> String:
 	return "、".join(clean)
 
 
+## 現代語訳などの長文を改行および句点（。！？）単位で 1 文ずつ分割する（AivisSpeech 高速合成向け）
+static func _split_meaning_sentences(text: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	var lines := text.replace("\r\n", "\n").split("\n", false)
+	for raw_line in lines:
+		var line := raw_line.strip_edges()
+		if line.is_empty():
+			continue
+		var buf := ""
+		var i := 0
+		var n := line.length()
+		while i < n:
+			var ch := line.substr(i, 1)
+			buf += ch
+			if ch == "。" or ch == "！" or ch == "？" or ch == "!" or ch == "?":
+				# 直後の閉じ括弧類は同じ文に含める
+				while i + 1 < n:
+					var nxt := line.substr(i + 1, 1)
+					if nxt == "」" or nxt == "』" or nxt == "）" or nxt == ")" or nxt == "”":
+						buf += nxt
+						i += 1
+					else:
+						break
+				var s := buf.strip_edges()
+				if not s.is_empty():
+					out.append(s)
+				buf = ""
+			i += 1
+		var rem := buf.strip_edges()
+		if not rem.is_empty():
+			out.append(rem)
+	return out
+
+
 ## Build phrase-segmented recital chunks with genre-appropriate pauses:
 ## - Kanshi: per verse line (五言・七言などの各句ごと), with a longer couplet pause after line 2
 ## - Waka: 5-7-5-7-7 phrases, with a longer breath pause between 上の句 (5-7-5) and 下の句 (7-7)
@@ -1215,12 +1249,18 @@ static func build_recital_segments(raw_text: String, poem_type: String, lang_cod
 		return segments
 
 	if phase != "poem":
-		var norm := normalize_for_tts(trimmed, poem_type, phase) if lang_code == "ja-JP" else trimmed
-		segments.append({
-			"text": norm,
-			"raw_text": trimmed,
-			"pause_after": 0.0,
-		})
+		var sentences := _split_meaning_sentences(trimmed)
+		if sentences.is_empty():
+			sentences.append(trimmed)
+		var s_total := sentences.size()
+		for si in range(s_total):
+			var raw_s: String = sentences[si]
+			var norm := normalize_for_tts(raw_s, poem_type, phase) if lang_code == "ja-JP" else raw_s
+			segments.append({
+				"text": norm,
+				"raw_text": raw_s,
+				"pause_after": 0.25 if si < s_total - 1 else 0.0,
+			})
 		return segments
 
 	if poem_type == "kanshi":
@@ -1326,7 +1366,13 @@ static func build_gemini_tts_body(segments: Array, poem_type: String, lang_code:
 	if segments.is_empty():
 		return ""
 	if phase != "poem":
-		return str(segments[0].get("text", "")).strip_edges()
+		var meaning_parts := PackedStringArray()
+		for seg_item in segments:
+			if seg_item is Dictionary:
+				var mt := str(seg_item.get("text", "")).strip_edges()
+				if not mt.is_empty():
+					meaning_parts.append(mt)
+		return "".join(meaning_parts)
 
 	var lines := PackedStringArray()
 	for i in range(segments.size()):
