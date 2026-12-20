@@ -196,9 +196,9 @@ python tools/audit_tts_readings.py --audit-aivis --include-meaning
 ### Godot GUI からの手動ビルド手順
 1. Godot 4.8 エディタで `project.godot` を開き、上部メニューの **「プロジェクト」→「エクスポート...」** を開きます。
 2. 対象プリセット（**Windows Desktop** / **Web** / **Android**）を選択します。
-   - **Windows Desktop**: `export/windows/酔虎詩に遊ぶ.exe`（および `.pck`）を出力します。
-   - **Web**: `export/web/index.html` 一式（Thread Support 無効で汎用静的ホスティング対応）を出力します。
-   - **Android**: `export/android/酔虎詩に遊ぶ.apk`（arm64-v8a / 署名済み）を出力します。
+   - **Windows Desktop**: `export/windows/酔虎詩に遊ぶ.exe`（`.pck` 埋め込み単一実行ファイル）を出力します。
+   - **Web**: `export/web/index.html` 一式（PWA 対応・Thread Support 無効で汎用静的ホスティング対応）を出力します。
+   - **Android**: `export/android/酔虎詩に遊ぶ.apk`（Gradle ビルド・`arm64-v8a` / `x86_64` 対応・署名済み）を出力します。
 3. **「プロジェクトをエクスポート...」** をクリックし、リリースビルドを作成する場合は **「デバッグ付きでエクスポート」のチェックを外して** 保存します。
 
 > [!NOTE]
