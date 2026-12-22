@@ -43,3 +43,6 @@ secrets.*
 
 # BGM generation raw WAV cache (local remastering only)
 tools/bgm_raw/
+
+# Agent / tool local session data
+.github/context-mode/
