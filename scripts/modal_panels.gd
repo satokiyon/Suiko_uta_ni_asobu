@@ -868,7 +868,9 @@ func _build_bgm_modal() -> PanelContainer:
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.focus_mode = Control.FOCUS_NONE
-		btn.text = "%02d. %s — %s" % [idx + 1, str(info["name"]), str(info["desc"])]
+		var genre: String = str(info.get("genre", ""))
+		var prefix := "[%s] " % genre if genre != "" else ""
+		btn.text = "%02d. %s%s — %s" % [idx + 1, prefix, str(info["name"]), str(info["desc"])]
 		btn.pressed.connect(func() -> void:
 			AudioManager.play_sfx("click")
 			AppState.update_setting("bgm_index", idx)

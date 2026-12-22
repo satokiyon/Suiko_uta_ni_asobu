@@ -1,17 +1,21 @@
 extends Node
-## Manages 8 sleep-friendly Japanese ambient BGM tracks with baked fade-in/fade-out loops and subtle SFX.
+## Manages 12 sleep-friendly ambient BGM tracks (Japanese, Chinese, Dungeon Synth, Classical) with baked fade-in/fade-out loops and subtle SFX.
 
 signal bgm_changed(index: int, track_name: String)
 
 const BGM_TRACKS := [
-	{"id": 0, "name": "月下の琴",       "desc": "静かな月夜に遠く響く琴と柔らかな夜風",     "path": "res://assets/audio/bgm_01.ogg"},
-	{"id": 1, "name": "夜雨の尺八",     "desc": "しとしと降る夜雨と深い息づかいの尺八",     "path": "res://assets/audio/bgm_02.ogg"},
-	{"id": 2, "name": "禅庭のせせらぎ", "desc": "夜のせせらぎと遠く微かな水琴窟の響き",     "path": "res://assets/audio/bgm_03.ogg"},
-	{"id": 3, "name": "古寺の遠鐘",     "desc": "夕闇の風と遠くかすかに溶ける梵鐘の余韻",   "path": "res://assets/audio/bgm_04.ogg"},
-	{"id": 4, "name": "春雨の縁側",     "desc": "穏やかな春雨と遠く微かな琵琶の余韻",       "path": "res://assets/audio/bgm_05.ogg"},
-	{"id": 5, "name": "幽谷の横笛",     "desc": "深い山霧と夢うつつに漂う横笛の調べ",       "path": "res://assets/audio/bgm_06.ogg"},
-	{"id": 6, "name": "雪夜の灯火",     "desc": "音もなく降る雪夜と温かな和の残響",         "path": "res://assets/audio/bgm_07.ogg"},
-	{"id": 7, "name": "月波の微睡み",   "desc": "穏やかな夜の波音とまどろみの調べ",         "path": "res://assets/audio/bgm_08.ogg"},
+	{"id": 0,  "genre": "和風",           "name": "月下の琴",       "desc": "静かな月夜に響く琴と柔らかな夜風の調べ",             "path": "res://assets/audio/bgm_01.ogg"},
+	{"id": 1,  "genre": "和風",           "name": "夜雨の尺八",     "desc": "しとしと降る夜雨に溶ける深い息づかいの尺八",         "path": "res://assets/audio/bgm_02.ogg"},
+	{"id": 2,  "genre": "和風",           "name": "禅庭のせせらぎ", "desc": "夜のせせらぎと水琴窟のように澄んだ和の余韻",         "path": "res://assets/audio/bgm_03.ogg"},
+	{"id": 3,  "genre": "和風",           "name": "古寺の遠鐘",     "desc": "夕闇の山寺に響く遠い梵鐘と静謐な横笛",               "path": "res://assets/audio/bgm_04.ogg"},
+	{"id": 4,  "genre": "中華",           "name": "竹林の古箏",     "desc": "月明かりの竹林にたゆたう古箏の繊細な調べ",           "path": "res://assets/audio/bgm_05.ogg"},
+	{"id": 5,  "genre": "中華",           "name": "江南の二胡",     "desc": "水郷の夜霧に寄り添う温かく切ない二胡の余韻",         "path": "res://assets/audio/bgm_06.ogg"},
+	{"id": 6,  "genre": "中華",           "name": "山水の洞簫",     "desc": "水墨の峰々に漂う深い洞簫と古琴の静寂",               "path": "res://assets/audio/bgm_07.ogg"},
+	{"id": 7,  "genre": "ダンジョンシンセ", "name": "忘却の星図",     "desc": "霧の古塔と星空を望む幻想的なアナログシンセ",         "path": "res://assets/audio/bgm_08.ogg"},
+	{"id": 8,  "genre": "ダンジョンシンセ", "name": "苔むす回廊",     "desc": "静かな石造りの回廊に灯る柔らかな懐古シンセ",         "path": "res://assets/audio/bgm_09.ogg"},
+	{"id": 9,  "genre": "クラシック",      "name": "深夜の夜想曲",   "desc": "書斎の灯りに寄り添う静謐なソロピアノの夜想曲",       "path": "res://assets/audio/bgm_10.ogg"},
+	{"id": 10, "genre": "クラシック",      "name": "月光の弦楽",     "desc": "穏やかなチェロと弱音弦楽が紡ぐ眠りのアダージョ",     "path": "res://assets/audio/bgm_11.ogg"},
+	{"id": 11, "genre": "クラシック",      "name": "銀雪のハープ",   "desc": "澄んだハープと柔らかいフルートが奏でる夢幻の室内楽", "path": "res://assets/audio/bgm_12.ogg"},
 ]
 
 var _bgm_player_a: AudioStreamPlayer

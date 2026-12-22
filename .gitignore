@@ -40,3 +40,6 @@ Desktop.ini
 *.p12
 secrets.*
 *.secret
+
+# BGM generation raw WAV cache (local remastering only)
+tools/bgm_raw/

@@ -32,7 +32,7 @@ Suiko_uta_ni_asobu/
 ├── scripts/
 │   ├── app_state.gd         # Autoload: アプリ状態・詩歌DB・フィルタ・お気に入り・設定永続化
 │   ├── secure_secret_store.gd # プラットフォーム別セキュア API キー保存（DPAPI / Keychain / Secret Service / モバイル暗号化 / Web Crypto）
-│   ├── audio_manager.gd     # Autoload: BGM 20曲クロスフェード再生・効果音管理
+│   ├── audio_manager.gd     # Autoload: BGM 12曲クロスフェード再生・効果音管理
 │   ├── tts_manager.gd       # Autoload: マルチエンジン TTS 朗読・リアルタイム創作詩生成
 │   ├── tts_reading_normalizer.gd # 朗読用テキスト正規化・句切れ分割補助
 │   ├── main.gd              # タイトル画面・朗読HUD・入力ショートカット・画面遷移制御
@@ -44,7 +44,7 @@ Suiko_uta_ni_asobu/
 │   ├── storage.gd           # Autoload: 設定・お気に入りの永続化ラッパー
 │   └── gamepad.gd           # Autoload: ゲームパッド入力サポート
 ├── assets/
-│   ├── audio/               # bgm_01.ogg〜bgm_08.ogg（厳選8曲）、sfx_*.wav (4種)
+│   ├── audio/               # bgm_01.ogg〜bgm_12.ogg（和風・中華・ダンジョンシンセ・クラシック全12曲）、sfx_*.wav (4種)
 │   ├── backgrounds/         # 水墨画風背景画像 (12種)
 │   ├── data/                # poems_classic.json / poems_creative.json / authors.json
 │   ├── fonts/               # 詩歌用フォント 6種・UI/記号フォールバックフォント・ライセンス
@@ -105,7 +105,7 @@ flowchart TD
 | `scripts/vertical_poem_view.gd` | 縦書き・横書きレイアウト描画。漢詩では `[レ]` `[一]` `[二]` などの返り点タグを解析してルビ状に描画し、`original_only` / `side_by_side` / `replace` の 3 表示モードを切り替え。 |
 | `scripts/modal_panels.gd` | 「絞り込み・一覧」「BGM 選択」「読み上げ・設定」「作者解説」の 4 モーダル UI を管理。 |
 | `scripts/ambient_stage.gd` | 詩の `bg` キーと `season` に応じて 12 種の水墨画背景をクロスフェードし、季節パーティクルを描画。 |
-| `scripts/audio_manager.gd` | 2 基の `AudioStreamPlayer` を交互に使い、BGM 20 曲を自然なフェードでループ／切替。 |
+| `scripts/audio_manager.gd` | 2 基の `AudioStreamPlayer` を交互に使い、BGM 12 曲（和風 4・中華 3・ダンジョンシンセ 2・クラシック 3）を自然なフェードでループ／切替。 |
 | `scripts/tts_manager.gd` | ジャンル別の句切れ分割（漢詩の行、和歌 5-7-5-7-7、俳句・川柳 5-7-5）と、OS TTS / Web Speech API / AivisSpeech / Gemini TTS の統一制御、Gemini API による創作詩生成。 |
 | `scripts/ui_theme.gd` | 墨・和紙・金・朱を基調としたテーマ生成、`LayoutMode` 判定、フォントおよび記号・絵文字フォールバックのキャッシュ。 |
 
