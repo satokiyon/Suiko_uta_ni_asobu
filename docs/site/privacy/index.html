@@ -29,7 +29,7 @@
     <div class="container">
       <h1>プライバシーポリシー / Privacy Policy</h1>
       <p class="policy-meta">
-        対象アプリ: 酔虎詩に遊ぶ（パッケージ ID: <code>jp.satokiyon.suikonoutaasobi</code>） ／ 開発者: <strong>satokiyon</strong> ／ 最終更新日: 2026-12-20
+        対象アプリ: 酔虎詩に遊ぶ（パッケージ ID: <code>jp.satokiyon.suikonoutaasobi</code>） ／ 開発者: <strong>satokiyon</strong> ／ 最終更新日: 2026-12-22
       </p>
       <div class="lang-switch">
         <a href="#ja">日本語版を読む</a>
@@ -57,6 +57,7 @@
             <ul>
               <li><strong>一般設定・お気に入り情報</strong>: 音量、BGM 選択、ミュート状態、音声朗読（TTS）設定、フォント・縦書き／書き下し表示設定、絞り込み条件、お気に入り登録データ等。これらは端末内のアプリ専用領域（Web 版ではブラウザの <code>localStorage</code>）に保存されます。Android 版では OS 標準のアプリデータバックアップ機能の対象となる場合があります。</li>
               <li><strong>Gemini API キー（任意機能）</strong>: 利用者が任意で入力した Gemini API キーは、一般設定ファイルとは分離し、各プラットフォームの保護ストレージ（Android / iOS のアプリ専用サンドボックス暗号化領域、Windows DPAPI、macOS Keychain、Linux Secret Service）に暗号化保存されます。Web 版ではデフォルトでセッション中のみメモリ保持とし、利用者が明示的に保存を ON にした場合のみブラウザ内の Web Crypto API（非抽出鍵）＋ IndexedDB へ暗号化保存されます。保存された API キーはアプリ内の設定画面からいつでも削除できます。</li>
+              <li><strong>chibi-tts 音声モデルキャッシュ（Web 版・任意機能）</strong>: Web 版で読み上げエンジンに <code>chibi-tts</code> を選択した場合、初回のみ約 10 MB の音声合成・読み解析モデルファイルがブラウザ内の Cache Storage（<code>chibi-runtime</code>）へ保存され、2 回目以降は端末内キャッシュから再利用されます。ブラウザのサイトデータ消去からいつでも削除できます。</li>
             </ul>
 
             <h2>3. 第三者サービスへの外部通信（任意機能利用時のみ）</h2>
@@ -66,6 +67,7 @@
             <ul>
               <li><strong>Google Gemini API（<code>generativelanguage.googleapis.com</code>）</strong>: 利用者がご自身の Gemini API キーを設定し、Gemini TTS による音声朗読または AI リアルタイム創作詩生成を利用した場合、朗読対象テキスト・生成リクエスト・API キーが利用者の端末から Google の API へ直接送信されます。Google におけるデータの取り扱いは、<a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google プライバシーポリシー</a>および<a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API 利用規約</a>に従います。</li>
               <li><strong>AivisSpeech 等のユーザー指定 TTS サーバー</strong>: 利用者が AivisSpeech 連携を選択した場合、設定されたエンドポイント（既定値: ローカルの <code>http://127.0.0.1:10101</code>）へ朗読テキストを送信します。</li>
+              <li><strong>Hugging Face（<code>huggingface.co</code>・Web 版 chibi-tts 初回取得時のみ）</strong>: Web 版で <code>chibi-tts</code> を選択した場合、初回のみ公式モデル重みファイルを取得するため Hugging Face へ接続します。音声合成そのものはブラウザ内の WebAssembly で完結するため、<strong>朗読テキストや利用内容が外部サーバーへ送信されることはありません</strong>。</li>
             </ul>
 
             <h2>4. アプリが使用する権限（Android）</h2>
@@ -115,6 +117,7 @@
             <ul>
               <li><strong>General Preferences &amp; Favorites</strong>: Volume, BGM selection, mute state, TTS settings, font/layout preferences, filter states, and favorite poems are stored locally in the app's private storage (or browser <code>localStorage</code> on the Web edition). On Android, standard OS app backup may include these local preferences.</li>
               <li><strong>Gemini API Key (Optional)</strong>: If you voluntarily enter a Gemini API key, it is separated from general settings and stored encrypted in platform-specific secure storage (Android/iOS app sandbox encrypted storage, Windows DPAPI, macOS Keychain, or Linux Secret Service). On the Web edition, the key is kept in memory only by default and is stored locally (encrypted via Web Crypto API with a non-extractable key and IndexedDB) only when you explicitly opt in. You can delete the saved API key at any time from the in-app settings screen.</li>
+              <li><strong>chibi-tts Model Cache (Web Edition, Optional)</strong>: If you select <code>chibi-tts</code> on the Web edition, model weight files (~10 MB) are downloaded once and stored in your browser's Cache Storage (<code>chibi-runtime</code>) for offline reuse. You can clear them at any time via your browser's site data settings.</li>
             </ul>
 
             <h2>3. Third-Party Services (Optional Features Only)</h2>
@@ -124,6 +127,7 @@
             <ul>
               <li><strong>Google Gemini API (<code>generativelanguage.googleapis.com</code>)</strong>: When you provide your own Gemini API key and use Gemini TTS or real-time AI poem generation, the App sends the relevant poem text, generation prompt, and your API key directly from your device to Google's API. Google's handling of this data is governed by the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy</a> and the <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API Terms of Service</a>.</li>
               <li><strong>User-Configured TTS Server (e.g., AivisSpeech)</strong>: When enabled, text to be read aloud is sent directly to the endpoint configured by you (default: local <code>http://127.0.0.1:10101</code>).</li>
+              <li><strong>Hugging Face (<code>huggingface.co</code>, Web Edition chibi-tts First Load Only)</strong>: When you select <code>chibi-tts</code> on the Web edition, the browser fetches official model weight files from Hugging Face once and verifies their SHA-256 checksums. Speech synthesis itself runs entirely locally in WebAssembly, so <strong>no poem text or user input is sent to any external server</strong>.</li>
             </ul>
 
             <h2>4. Permissions Used (Android)</h2>

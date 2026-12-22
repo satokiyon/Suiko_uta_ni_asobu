@@ -114,6 +114,10 @@ func _ready() -> void:
 	_update_header_counters()
 	_sync_dock_labels()
 
+	# Web 版で前回 chibi-tts を選択していた場合は起動時に裏で事前ロードを開始する
+	if AppState.get_effective_tts_engine() == "chibi":
+		TTSManager.warmup_chibi_tts()
+
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_SIZE_CHANGED:
@@ -1155,6 +1159,7 @@ func _on_settings_changed() -> void:
 func _on_tts_settings_changed_on_close() -> void:
 	TTSManager.cancel_gemini_prefetch()
 	TTSManager.cancel_aivis_prefetch()
+	TTSManager.cancel_chibi_prefetch()
 	if _in_title:
 		return
 	var poem := AppState.get_current_poem()

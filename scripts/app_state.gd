@@ -82,6 +82,18 @@ const GEMINI_LLM_MODEL_OPTIONS := [
 	{"id": "gemini-4-carbon", "label": "Gemini 4 Carbon（最高推論・有料枠）"},
 ]
 
+const CHIBI_VOICE_OPTIONS := [
+	{"id": "mio", "label": "女性：mio（穏やかで澄んだ声・標準）"},
+	{"id": "yamato", "label": "男性：yamato（落ち着いた明瞭な声）"},
+]
+
+const CHIBI_TONE_OPTIONS := [
+	{"id": "standard", "label": "標準（自然な朗読）", "pitch_shift": 0.0, "pitch_range": 0.95},
+	{"id": "dignified", "label": "落ち着いた吟詠（やや低め・漢詩向き）", "pitch_shift": -0.05, "pitch_range": 0.85},
+	{"id": "gentle", "label": "穏やか・静か（抑揚控えめ・夜更け向き）", "pitch_shift": -0.02, "pitch_range": 0.80},
+	{"id": "clear", "label": "くっきり朗読（やや明るめ・俳句／川柳向き）", "pitch_shift": 0.03, "pitch_range": 1.05},
+]
+
 const FONT_DEFAULTS_VERSION := 2
 
 const DEFAULT_SETTINGS := {
@@ -112,7 +124,9 @@ const DEFAULT_SETTINGS := {
 	"poem_interval": 7.0,
 	"shuffle_mode": false,
 	"speech_rate": 0.85,
-	"tts_engine": "default", # "default", "aivis", "gemini"
+	"tts_engine": "default", # "default", "chibi" (Web only), "aivis", "gemini"
+	"chibi_voice": "mio",
+	"chibi_tone": "standard",
 	"aivis_url": "http://127.0.0.1:10101",
 	"aivis_speaker": 888753760,
 	"gemini_api_key": "",
@@ -272,6 +286,11 @@ func _apply_loaded_payload(raw: Dictionary) -> void:
 	settings["gemini_voice"] = get_gemini_voice()
 	settings["gemini_style"] = get_gemini_style()
 	settings["gemini_llm_model"] = get_gemini_llm_model()
+	settings["chibi_voice"] = get_chibi_voice()
+	settings["chibi_tone"] = get_chibi_tone()
+	var t_eng := str(settings.get("tts_engine", "default"))
+	if t_eng != "default" and t_eng != "chibi" and t_eng != "aivis" and t_eng != "gemini":
+		settings["tts_engine"] = "default"
 	# API キーの非同期復元が終わるまでは毎回生成フラグを一時退避しておく
 	_saved_wants_ai_realtime_every = bool(settings.get("ai_realtime_every", false))
 	if _saved_wants_ai_realtime_every and not has_gemini_api_key():
@@ -623,6 +642,61 @@ func is_valid_gemini_llm_model(model_id: String) -> bool:
 func get_gemini_llm_model() -> String:
 	var m_id := str(settings.get("gemini_llm_model", "gemini-4-hydrogen")).strip_edges()
 	return m_id if is_valid_gemini_llm_model(m_id) else "gemini-4-hydrogen"
+
+
+func is_chibi_tts_platform_supported() -> bool:
+	return OS.has_feature("web")
+
+
+func is_aivis_tts_platform_supported() -> bool:
+	return not (OS.has_feature("android") or OS.has_feature("ios"))
+
+
+func get_effective_tts_engine() -> String:
+	var eng := str(settings.get("tts_engine", "default")).strip_edges()
+	if eng == "chibi" and not is_chibi_tts_platform_supported():
+		return "default"
+	if eng == "aivis" and not is_aivis_tts_platform_supported():
+		return "default"
+	if eng != "default" and eng != "chibi" and eng != "aivis" and eng != "gemini":
+		return "default"
+	return eng
+
+
+func is_valid_chibi_voice(voice_id: String) -> bool:
+	for opt in CHIBI_VOICE_OPTIONS:
+		if str(opt.get("id", "")) == voice_id:
+			return true
+	return false
+
+
+func get_chibi_voice() -> String:
+	var v_id := str(settings.get("chibi_voice", "mio")).strip_edges()
+	return v_id if is_valid_chibi_voice(v_id) else "mio"
+
+
+func is_valid_chibi_tone(tone_id: String) -> bool:
+	for opt in CHIBI_TONE_OPTIONS:
+		if str(opt.get("id", "")) == tone_id:
+			return true
+	return false
+
+
+func get_chibi_tone() -> String:
+	var t_id := str(settings.get("chibi_tone", "standard")).strip_edges()
+	return t_id if is_valid_chibi_tone(t_id) else "standard"
+
+
+func get_chibi_tone_params() -> Dictionary:
+	var t_id := get_chibi_tone()
+	for opt in CHIBI_TONE_OPTIONS:
+		if str(opt.get("id", "")) == t_id:
+			return {
+				"id": t_id,
+				"pitch_shift": float(opt.get("pitch_shift", 0.0)),
+				"pitch_range": float(opt.get("pitch_range", 0.95)),
+			}
+	return {"id": "standard", "pitch_shift": 0.0, "pitch_range": 0.95}
 
 
 func is_all_filter_value(val: String) -> bool:

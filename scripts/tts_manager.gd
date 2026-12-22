@@ -1,5 +1,5 @@
 extends Node
-## Multi-engine TTS (Browser Web Speech API, OS TTS, AivisSpeech local, Gemini TTS)
+## Multi-engine TTS (Browser Web Speech API, OS TTS, chibi-tts Web WASM, AivisSpeech local, Gemini TTS)
 ## with genre-aware poetic phrase segmentation (Kanshi lines, Waka 5-7-5-7-7,
 ## Haiku/Senryu 5-7-5), smooth visual-timed recital pacing, and optional real-time
 ## Gemini poem creation.
@@ -17,6 +17,7 @@ enum SegState {
 	PAUSING,
 	WAITING_HTTP,
 	WAITING_TTS_INIT,
+	WAITING_CHIBI,
 }
 
 var is_playing: bool = false
@@ -92,6 +93,29 @@ var _prefetch_condition_key: String = ""
 # Keep JS callback references alive across async Web Speech events
 var _web_onend_cb: Variant = null
 var _web_onerror_cb: Variant = null
+
+# chibi-tts（Web 版ブラウザ内蔵 WASM）の状態・LRU 先読みキャッシュ・JS コールバック保持
+const CHIBI_AUDIO_CACHE_MAX := 24
+const CHIBI_LOAD_TIMEOUT := 45.0
+const CHIBI_SYNTH_TIMEOUT := 15.0
+var _chibi_audio_cache: Dictionary = {} # cache_key(String) -> AudioStreamWAV
+var _chibi_cache_order: Array[String] = []
+var _chibi_active_req_id: int = -1
+var _chibi_active_req_token: int = -1
+var _chibi_current_cache_key: String = ""
+var _chibi_waiting_elapsed: float = 0.0
+var _chibi_waiting_timeout: float = CHIBI_SYNTH_TIMEOUT
+var _chibi_prefetch_req_id: int = -1
+var _chibi_prefetch_token: int = 0
+var _chibi_prefetch_in_flight_key: String = ""
+var _waiting_for_chibi_prefetch_key: String = ""
+var _chibi_last_notified_bucket: int = -1
+var _chibi_ready_notified: bool = false
+var _chibi_state_cb: Variant = null
+var _chibi_done_cb: Variant = null
+var _chibi_err_cb: Variant = null
+var _chibi_prefetch_done_cb: Variant = null
+var _chibi_prefetch_err_cb: Variant = null
 
 # OS 標準 TTS（Android / Windows / macOS 等）の発話 ID・初期化待機状態
 var _native_utterance_id: int = 0
@@ -209,6 +233,12 @@ func _process(delta: float) -> void:
 	if _seg_state == SegState.WAITING_HTTP:
 		return
 
+	if _seg_state == SegState.WAITING_CHIBI:
+		_chibi_waiting_elapsed += delta
+		if _chibi_waiting_elapsed >= _chibi_waiting_timeout:
+			_handle_chibi_timeout()
+		return
+
 	if _seg_state == SegState.WAITING_TTS_INIT:
 		_native_tts_init_elapsed += delta
 		_native_tts_init_poll += delta
@@ -279,15 +309,15 @@ func start_recital(poem: Dictionary) -> void:
 	_fallback_to_default = false
 
 	var ptype := str(poem.get("type", ""))
-	var engine := str(AppState.settings.get("tts_engine", "default"))
+	var engine := AppState.get_effective_tts_engine()
 	var kanshi_lang := str(AppState.settings.get("kanshi_lang", "ja"))
 	var ja_text := str(poem.get("text", "")).strip_edges()
 	var zh_text := str(poem.get("chinese", "")).strip_edges()
 	if zh_text.is_empty():
 		zh_text = str(poem.get("original", "")).strip_edges()
 
-	if ptype == "kanshi" and kanshi_lang == "zh_ja" and engine == "aivis" and not ja_text.is_empty():
-		# AivisSpeech は日本語専用のため、「中国語 → 日本語書き下し文」の中国語フェーズをスキップする
+	if ptype == "kanshi" and kanshi_lang == "zh_ja" and (engine == "aivis" or engine == "chibi") and not ja_text.is_empty():
+		# AivisSpeech / chibi-tts は日本語専用のため、「中国語 → 日本語書き下し文」の中国語フェーズをスキップする
 		_start_phase("poem", ja_text, "ja-JP")
 	elif ptype == "kanshi" and kanshi_lang == "zh_ja" and not zh_text.is_empty() and not ja_text.is_empty():
 		var rate := clampf(float(AppState.settings.get("speech_rate", 0.85)), 0.5, 1.5)
@@ -309,6 +339,9 @@ func _start_phase(phase: String, raw_text: String, lang_code: String) -> void:
 	_recital_token += 1
 	_waiting_for_aivis_prefetch_key = ""
 	_aivis_current_cache_key = ""
+	_waiting_for_chibi_prefetch_key = ""
+	_chibi_current_cache_key = ""
+	_cancel_active_chibi_request()
 	current_phase = phase
 	_current_lang_code = lang_code
 	_current_rate = clampf(float(AppState.settings.get("speech_rate", 0.85)), 0.5, 1.5)
@@ -352,7 +385,7 @@ func _start_phase(phase: String, raw_text: String, lang_code: String) -> void:
 		_complete_current_phase()
 		return
 
-	var engine := str(AppState.settings.get("tts_engine", "default"))
+	var engine := AppState.get_effective_tts_engine()
 	if engine == "gemini" and not _fallback_to_default:
 		var key := str(AppState.settings.get("gemini_api_key", "")).strip_edges()
 		if key.is_empty():
@@ -377,9 +410,11 @@ func _begin_current_segment() -> void:
 	_seg_using_native_tts = false
 	_seg_using_voice_player = false
 
-	var engine := str(AppState.settings.get("tts_engine", "default"))
+	var engine := AppState.get_effective_tts_engine()
 	if engine == "aivis" and not _fallback_to_default and _current_lang_code == "ja-JP":
 		_speak_aivis_segment(txt)
+	elif engine == "chibi" and not _fallback_to_default and _current_lang_code == "ja-JP":
+		_speak_chibi_segment(txt)
 	else:
 		_speak_default_segment(txt, _current_lang_code, _current_rate)
 
@@ -474,10 +509,12 @@ func pause_recital() -> void:
 	if _voice_player.playing:
 		_voice_player.stream_paused = true
 		_resume_needs_retrigger = false
-	elif _seg_state == SegState.SPEAKING or _seg_state == SegState.WAITING_HTTP or _seg_state == SegState.WAITING_TTS_INIT:
+	elif _seg_state == SegState.SPEAKING or _seg_state == SegState.WAITING_HTTP or _seg_state == SegState.WAITING_TTS_INIT or _seg_state == SegState.WAITING_CHIBI:
 		if _http_tts != null:
 			_http_tts.cancel_request()
+		_cancel_active_chibi_request()
 		_waiting_for_aivis_prefetch_key = ""
+		_waiting_for_chibi_prefetch_key = ""
 		_aivis_stage = 0
 		_native_tts_pending_text = ""
 		_resume_needs_retrigger = true
@@ -527,6 +564,9 @@ func stop_recital() -> void:
 	_aivis_stage = 0
 	_waiting_for_aivis_prefetch_key = ""
 	_aivis_current_cache_key = ""
+	_waiting_for_chibi_prefetch_key = ""
+	_chibi_current_cache_key = ""
+	_cancel_active_chibi_request()
 	_waiting_for_gemini_prefetch_key = ""
 	_gemini_current_cache_key = ""
 	_active_native_utterance_id = -1
@@ -742,7 +782,416 @@ func _stop_native_tts() -> void:
 		DisplayServer.tts_stop()
 
 
+# -------------------------------------------------------------------------
+# chibi-tts (Web 版ブラウザ内蔵 WASM ランタイム)
+# -------------------------------------------------------------------------
+func _get_chibi_bridge() -> Variant:
+	if not OS.has_feature("web"):
+		return null
+	var bridge: Variant = JavaScriptBridge.get_interface("SuikoChibiTTS")
+	if bridge == null:
+		return null
+	return bridge
+
+
+func _ensure_chibi_callbacks() -> void:
+	if not OS.has_feature("web"):
+		return
+	if _chibi_state_cb == null:
+		_chibi_state_cb = JavaScriptBridge.create_callback(func(args: Array) -> void:
+			_on_chibi_state_changed(args)
+		)
+	if _chibi_done_cb == null:
+		_chibi_done_cb = JavaScriptBridge.create_callback(func(args: Array) -> void:
+			_on_chibi_synth_done(args)
+		)
+	if _chibi_err_cb == null:
+		_chibi_err_cb = JavaScriptBridge.create_callback(func(args: Array) -> void:
+			_on_chibi_synth_error(args)
+		)
+	if _chibi_prefetch_done_cb == null:
+		_chibi_prefetch_done_cb = JavaScriptBridge.create_callback(func(args: Array) -> void:
+			_on_chibi_prefetch_done(args)
+		)
+	if _chibi_prefetch_err_cb == null:
+		_chibi_prefetch_err_cb = JavaScriptBridge.create_callback(func(args: Array) -> void:
+			_on_chibi_prefetch_error(args)
+		)
+
+
+func warmup_chibi_tts() -> void:
+	var bridge: Variant = _get_chibi_bridge()
+	if bridge == null:
+		return
+	if not bool(bridge.isSupported()):
+		return
+	_ensure_chibi_callbacks()
+	var cur_state := str(bridge.getState())
+	if cur_state == "ready":
+		_chibi_ready_notified = true
+		return
+	bridge.warmup(_chibi_state_cb)
+
+
+func _on_chibi_state_changed(args: Array) -> void:
+	if args.is_empty():
+		return
+	var st := str(args[0])
+	var pct := int(args[1]) if args.size() >= 2 else 0
+	var err_msg := str(args[2]) if args.size() >= 3 else ""
+	if st == "loading":
+		var bucket := int(pct / 25) * 25
+		if bucket != _chibi_last_notified_bucket:
+			_chibi_last_notified_bucket = bucket
+			if pct > 0:
+				AppState.status_message.emit("chibi-tts モデル読み込み中... (%d%%)" % pct)
+			else:
+				AppState.status_message.emit("chibi-tts モデルを読み込み中（初回のみ約10MB取得）...")
+	elif st == "ready":
+		_chibi_last_notified_bucket = 100
+		if not _chibi_ready_notified:
+			_chibi_ready_notified = true
+			AppState.status_message.emit("chibi-tts の準備が完了しました")
+	elif st == "error":
+		_chibi_last_notified_bucket = -1
+		if not err_msg.is_empty():
+			push_warning("[TTSManager] chibi-tts ロード失敗: %s" % err_msg)
+
+
+func _build_chibi_cache_key(voice: String, tone_id: String, rate: float, text: String) -> String:
+	return "%s|%s|%.2f|%s" % [voice, tone_id, rate, text]
+
+
+func _put_chibi_cache(cache_key: String, wav: AudioStreamWAV) -> void:
+	if cache_key.is_empty() or wav == null:
+		return
+	_chibi_audio_cache[cache_key] = wav
+	var existing_idx := _chibi_cache_order.find(cache_key)
+	if existing_idx >= 0:
+		_chibi_cache_order.remove_at(existing_idx)
+	_chibi_cache_order.append(cache_key)
+	while _chibi_cache_order.size() > CHIBI_AUDIO_CACHE_MAX:
+		var oldest: String = _chibi_cache_order.pop_front()
+		_chibi_audio_cache.erase(oldest)
+
+
+func _cancel_active_chibi_request() -> void:
+	if _chibi_active_req_id >= 0:
+		var bridge: Variant = _get_chibi_bridge()
+		if bridge != null:
+			bridge.cancel(_chibi_active_req_id)
+	_chibi_active_req_id = -1
+	_chibi_active_req_token = -1
+	_chibi_waiting_elapsed = 0.0
+
+
+func cancel_chibi_prefetch() -> void:
+	_chibi_prefetch_token += 1
+	if _chibi_prefetch_req_id >= 0:
+		var bridge: Variant = _get_chibi_bridge()
+		if bridge != null:
+			bridge.cancel(_chibi_prefetch_req_id)
+	_chibi_prefetch_req_id = -1
+	_chibi_prefetch_in_flight_key = ""
+	_waiting_for_chibi_prefetch_key = ""
+
+
+func _decode_pcm16_base64_to_wav(b64_data: String, sample_rate: int = 24000) -> AudioStreamWAV:
+	var trimmed := b64_data.strip_edges()
+	if trimmed.is_empty():
+		return null
+	var raw := Marshalls.base64_to_raw(trimmed)
+	if raw.is_empty():
+		return null
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = maxi(8000, sample_rate)
+	wav.stereo = false
+	wav.data = raw
+	return wav
+
+
+func _fallback_from_chibi(reason_msg: String) -> void:
+	_cancel_active_chibi_request()
+	cancel_chibi_prefetch()
+	_fallback_to_default = true
+	if not reason_msg.is_empty():
+		AppState.status_message.emit(reason_msg)
+	if is_playing and not is_paused and _seg_index >= 0 and _seg_index < _segments.size():
+		var seg: Dictionary = _segments[_seg_index]
+		_speak_default_segment(str(seg.get("text", "")), _current_lang_code, _current_rate)
+
+
+func _handle_chibi_timeout() -> void:
+	push_warning("[TTSManager] chibi-tts 応答タイムアウト (%.1fs)" % _chibi_waiting_timeout)
+	_fallback_from_chibi("chibi-tts の応答がタイムアウトしました（デフォルトTTSを使用）")
+
+
+func _speak_chibi_segment(text: String) -> void:
+	var bridge: Variant = _get_chibi_bridge()
+	if bridge == null:
+		_fallback_from_chibi("chibi-tts ランタイムが未配置のためデフォルトTTSで朗読します")
+		return
+	if not bool(bridge.isSupported()):
+		_fallback_from_chibi("このブラウザは chibi-tts（WASM SIMD）非対応のためデフォルトTTSを使用します")
+		return
+
+	var voice := AppState.get_chibi_voice()
+	var tone_params := AppState.get_chibi_tone_params()
+	var tone_id := str(tone_params.get("id", "standard"))
+	var cache_key := _build_chibi_cache_key(voice, tone_id, _current_rate, text)
+	_chibi_current_cache_key = cache_key
+
+	# 1. 先読み済み LRU キャッシュにヒットすれば待ち時間 0 秒で即再生
+	if _chibi_audio_cache.has(cache_key):
+		var cached_wav: AudioStreamWAV = _chibi_audio_cache[cache_key]
+		if cached_wav != null:
+			_play_chibi_wav(cached_wav)
+			return
+
+	# 2. 同じキーがバックグラウンド先読み中なら完了を待つ
+	if _chibi_prefetch_req_id >= 0 and _chibi_prefetch_in_flight_key == cache_key:
+		_seg_state = SegState.WAITING_CHIBI
+		_chibi_waiting_elapsed = 0.0
+		_chibi_waiting_timeout = CHIBI_LOAD_TIMEOUT if str(bridge.getState()) != "ready" else CHIBI_SYNTH_TIMEOUT
+		_waiting_for_chibi_prefetch_key = cache_key
+		return
+
+	_request_chibi_segment_direct(text, voice, tone_params, cache_key)
+
+
+func _request_chibi_segment_direct(text: String, voice: String, tone_params: Dictionary, cache_key: String) -> void:
+	var bridge: Variant = _get_chibi_bridge()
+	if bridge == null:
+		_fallback_from_chibi("chibi-tts に接続できないためデフォルトTTSを使用します")
+		return
+	_ensure_chibi_callbacks()
+	_cancel_active_chibi_request()
+	bridge.addStateListener(_chibi_state_cb)
+
+	var is_ready := (str(bridge.getState()) == "ready")
+	_chibi_current_cache_key = cache_key
+	_chibi_active_req_token = _recital_token
+	_chibi_waiting_elapsed = 0.0
+	_chibi_waiting_timeout = CHIBI_SYNTH_TIMEOUT if is_ready else CHIBI_LOAD_TIMEOUT
+	_seg_state = SegState.WAITING_CHIBI
+
+	var pitch_shift := float(tone_params.get("pitch_shift", 0.0))
+	var pitch_range := float(tone_params.get("pitch_range", 0.95))
+	_chibi_active_req_id = int(bridge.synthesize(
+		text,
+		voice,
+		_current_rate,
+		pitch_shift,
+		pitch_range,
+		0,
+		_chibi_done_cb,
+		_chibi_err_cb
+	))
+
+
+func _on_chibi_synth_done(args: Array) -> void:
+	if args.size() < 2:
+		return
+	var req_id := int(args[0])
+	if req_id != _chibi_active_req_id or _chibi_active_req_token != _recital_token:
+		return
+	_chibi_active_req_id = -1
+	_chibi_active_req_token = -1
+	_chibi_waiting_elapsed = 0.0
+	if not is_playing or is_paused or _seg_state != SegState.WAITING_CHIBI:
+		return
+
+	var pcm_b64 := str(args[1])
+	var sample_rate := int(args[2]) if args.size() >= 3 else 24000
+	var wav := _decode_pcm16_base64_to_wav(pcm_b64, sample_rate)
+	if wav == null:
+		push_warning("[TTSManager] chibi-tts PCMデコード失敗")
+		_fallback_from_chibi("chibi-tts 音声データの変換に失敗しました（デフォルトTTSを使用）")
+		return
+
+	if not _chibi_current_cache_key.is_empty():
+		_put_chibi_cache(_chibi_current_cache_key, wav)
+	_play_chibi_wav(wav)
+
+
+func _on_chibi_synth_error(args: Array) -> void:
+	var req_id := int(args[0]) if args.size() >= 1 else -1
+	var code := str(args[1]) if args.size() >= 2 else "SYNTH_ERROR"
+	var msg := str(args[2]) if args.size() >= 3 else ""
+	if req_id != _chibi_active_req_id or _chibi_active_req_token != _recital_token:
+		return
+	_chibi_active_req_id = -1
+	_chibi_active_req_token = -1
+	_chibi_waiting_elapsed = 0.0
+	if not is_playing or is_paused or _seg_state != SegState.WAITING_CHIBI:
+		return
+
+	push_warning("[TTSManager] chibi-tts 合成失敗: code=%s msg=%s" % [code, msg])
+	if code == "NOTHING_TO_SAY":
+		# 記号のみ等で発話内容がない句はデフォルトへ切り替えず次句へ進める
+		_finish_current_segment()
+		return
+	_fallback_from_chibi("chibi-tts の音声生成に失敗しました（デフォルトTTSを使用）")
+
+
+func _play_chibi_wav(wav: AudioStreamWAV) -> void:
+	_voice_player.stream = wav
+	_voice_player.play()
+	_seg_state = SegState.SPEAKING
+	_seg_elapsed = 0.0
+	_seg_est_duration = maxf(0.4, wav.get_length())
+	_seg_using_voice_player = true
+	_seg_using_native_tts = false
+	_schedule_next_chibi_prefetch()
+
+
+## 優先順位に従って、未キャッシュの次の chibi-tts 先読み対象テキストを 1 句だけ返す
+func _pick_next_chibi_prefetch_text(voice: String, tone_id: String, rate: float) -> String:
+	var candidates := PackedStringArray()
+
+	# 1. 現在フェーズの残り句（日本語フェーズ時）
+	if _current_lang_code == "ja-JP" and not _segments.is_empty():
+		var start_idx := maxi(0, _seg_index + 1)
+		for i in range(start_idx, _segments.size()):
+			var seg_item: Variant = _segments[i]
+			if seg_item is Dictionary:
+				var t := str(seg_item.get("text", "")).strip_edges()
+				if not t.is_empty():
+					candidates.append(t)
+
+	# 2. 同一詩内の次フェーズ（日本語のみ）
+	for entry_var in _phase_queue:
+		if not (entry_var is Dictionary):
+			continue
+		var entry: Dictionary = entry_var
+		if str(entry.get("lang_code", "ja-JP")) != "ja-JP":
+			continue
+		var norm_phase := "meaning" if str(entry.get("phase", "poem")) == "meaning" else "poem"
+		var p_segs := ReadingNormalizer.build_recital_segments(
+			str(entry.get("raw_text", "")),
+			str(_current_poem.get("type", "")),
+			"ja-JP",
+			norm_phase
+		)
+		for ps in p_segs:
+			if ps is Dictionary:
+				var pt := str(ps.get("text", "")).strip_edges()
+				if not pt.is_empty():
+					candidates.append(pt)
+
+	# 3. 同一詩内の現代語訳（ON 時）
+	if current_phase != "meaning" and bool(AppState.settings.get("read_meaning_tts", false)) and not _current_poem.is_empty():
+		var meaning := str(_current_poem.get("meaning", "")).strip_edges()
+		if not meaning.is_empty():
+			var m_segs := ReadingNormalizer.build_recital_segments(meaning, str(_current_poem.get("type", "")), "ja-JP", "meaning")
+			for ms in m_segs:
+				if ms is Dictionary:
+					var mt := str(ms.get("text", "")).strip_edges()
+					if not mt.is_empty():
+						candidates.append(mt)
+
+	# 4. 次の詩（通常・シャッフル時の次詩、または AI 毎回生成の裏先読み済み詩）の全句
+	var next_poem := AppState.peek_next_poem()
+	if next_poem.is_empty() and AppState.is_ai_realtime_every_enabled() and not _prefetched_realtime_poem.is_empty():
+		next_poem = _prefetched_realtime_poem
+	if not next_poem.is_empty():
+		var next_texts := _collect_aivis_texts_for_poem(next_poem)
+		for nt in next_texts:
+			candidates.append(nt)
+
+	for txt in candidates:
+		var k := _build_chibi_cache_key(voice, tone_id, rate, txt)
+		if not _chibi_audio_cache.has(k) and k != _chibi_prefetch_in_flight_key:
+			return txt
+	return ""
+
+
+## chibi-tts のバックグラウンド直列先読みを 1 句進める
+func _schedule_next_chibi_prefetch() -> void:
+	if _fallback_to_default:
+		return
+	if AppState.get_effective_tts_engine() != "chibi":
+		return
+	if _chibi_prefetch_req_id >= 0:
+		return
+	var bridge: Variant = _get_chibi_bridge()
+	if bridge == null or not bool(bridge.isSupported()):
+		return
+	if str(bridge.getState()) != "ready":
+		return
+
+	var voice := AppState.get_chibi_voice()
+	var tone_params := AppState.get_chibi_tone_params()
+	var tone_id := str(tone_params.get("id", "standard"))
+	var rate := clampf(float(AppState.settings.get("speech_rate", 0.85)), 0.5, 1.5)
+	var next_txt := _pick_next_chibi_prefetch_text(voice, tone_id, rate)
+	if next_txt.is_empty():
+		return
+
+	_ensure_chibi_callbacks()
+	var cache_key := _build_chibi_cache_key(voice, tone_id, rate, next_txt)
+	_chibi_prefetch_token += 1
+	_chibi_prefetch_in_flight_key = cache_key
+	var pitch_shift := float(tone_params.get("pitch_shift", 0.0))
+	var pitch_range := float(tone_params.get("pitch_range", 0.95))
+	_chibi_prefetch_req_id = int(bridge.synthesize(
+		next_txt,
+		voice,
+		rate,
+		pitch_shift,
+		pitch_range,
+		0,
+		_chibi_prefetch_done_cb,
+		_chibi_prefetch_err_cb
+	))
+
+
+func _on_chibi_prefetch_done(args: Array) -> void:
+	if args.size() < 2:
+		return
+	var req_id := int(args[0])
+	if req_id != _chibi_prefetch_req_id:
+		return
+	var cache_key := _chibi_prefetch_in_flight_key
+	_chibi_prefetch_req_id = -1
+	_chibi_prefetch_in_flight_key = ""
+
+	var pcm_b64 := str(args[1])
+	var sample_rate := int(args[2]) if args.size() >= 3 else 24000
+	var wav := _decode_pcm16_base64_to_wav(pcm_b64, sample_rate)
+	if wav != null:
+		_put_chibi_cache(cache_key, wav)
+		if _waiting_for_chibi_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_CHIBI:
+			_waiting_for_chibi_prefetch_key = ""
+			_chibi_waiting_elapsed = 0.0
+			_play_chibi_wav(wav)
+		else:
+			_schedule_next_chibi_prefetch()
+	elif _waiting_for_chibi_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_CHIBI:
+		_waiting_for_chibi_prefetch_key = ""
+		if _seg_index >= 0 and _seg_index < _segments.size():
+			var seg: Dictionary = _segments[_seg_index]
+			_request_chibi_segment_direct(str(seg.get("text", "")), AppState.get_chibi_voice(), AppState.get_chibi_tone_params(), cache_key)
+
+
+func _on_chibi_prefetch_error(args: Array) -> void:
+	var req_id := int(args[0]) if args.size() >= 1 else -1
+	if req_id != _chibi_prefetch_req_id:
+		return
+	var cache_key := _chibi_prefetch_in_flight_key
+	_chibi_prefetch_req_id = -1
+	_chibi_prefetch_in_flight_key = ""
+	if _waiting_for_chibi_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_CHIBI:
+		_waiting_for_chibi_prefetch_key = ""
+		if _seg_index >= 0 and _seg_index < _segments.size():
+			var seg: Dictionary = _segments[_seg_index]
+			_request_chibi_segment_direct(str(seg.get("text", "")), AppState.get_chibi_voice(), AppState.get_chibi_tone_params(), cache_key)
+
+
 func warmup_aivis_speaker(force: bool = false) -> void:
+	if not AppState.is_aivis_tts_platform_supported():
+		return
 	if _http_aivis_init == null:
 		return
 	var base_url := str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101")).strip_edges().trim_suffix("/")
@@ -953,7 +1402,7 @@ func _pick_next_aivis_prefetch_text(base_url: String, speaker: int, rate: float)
 func _schedule_next_aivis_prefetch() -> void:
 	if _http_prefetch == null or _fallback_to_default:
 		return
-	if str(AppState.settings.get("tts_engine", "default")) != "aivis":
+	if AppState.get_effective_tts_engine() != "aivis":
 		return
 	if _prefetch_stage != 0:
 		return
@@ -1942,11 +2391,13 @@ func _on_llm_http_completed(result: int, response_code: int, _headers: PackedStr
 				if was_prefetch:
 					# バックグラウンド先読み完了：通知を出さずに保持し、Gemini TTS / AivisSpeech の音声も続けて裏で先取りする
 					_prefetched_realtime_poem = new_poem
-					var cur_engine := str(AppState.settings.get("tts_engine", "default"))
+					var cur_engine := AppState.get_effective_tts_engine()
 					if cur_engine == "gemini":
 						_schedule_next_gemini_prefetch()
 					elif cur_engine == "aivis":
 						_schedule_next_aivis_prefetch()
+					elif cur_engine == "chibi":
+						_schedule_next_chibi_prefetch()
 					return
 				AppState.add_realtime_poem(new_poem, not for_every_mode)
 				AppState.status_message.emit("Gemini AIが新しい詩を創作しました")

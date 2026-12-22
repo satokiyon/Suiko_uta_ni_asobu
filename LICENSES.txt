@@ -49,3 +49,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+5. chibi-tts / chibi-yomi / chibi-runtime (Web Edition Optional TTS)
+--------------------------------------------------------------------
+The Web edition bundles WebAssembly runtime modules from `chibi-runtime`
+and optionally downloads `chibi-tts` and `chibi-yomi` model weights developed
+by Simulacra Inc.
+
+- https://github.com/simulacra-inc/chibi-tts
+- https://github.com/simulacra-inc/chibi-yomi
+- https://github.com/simulacra-inc/chibi-runtime
+
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0

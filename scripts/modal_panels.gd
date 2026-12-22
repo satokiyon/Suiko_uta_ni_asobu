@@ -75,7 +75,9 @@ var _rate_val_lbl: Label
 var _interval_slider: HSlider
 var _interval_val_lbl: Label
 var _interval_preset_btns: Array = []
+var _aivis_url_row: GridContainer
 var _aivis_url_edit: LineEdit
+var _aivis_spk_row: GridContainer
 var _aivis_spk_opt: OptionButton
 var _aivis_spk_refresh_btn: Button
 var _aivis_speakers_http: HTTPRequest
@@ -83,6 +85,10 @@ var _aivis_speakers: Array[Dictionary] = [] # [{"id": int, "label": String}]
 var _aivis_speakers_loaded: bool = false
 var _aivis_speakers_loading: bool = false
 var _aivis_last_fetched_url: String = ""
+var _chibi_voice_row: GridContainer
+var _chibi_voice_opt: OptionButton
+var _chibi_tone_row: GridContainer
+var _chibi_tone_opt: OptionButton
 var _tts_settings_dirty: bool = false
 var _gemini_key_edit: LineEdit
 var _gemini_key_save_btn: Button
@@ -926,16 +932,25 @@ func _build_settings_modal() -> PanelContainer:
 	var r1 := _make_setting_row("読み上げエンジン:")
 	_tts_engine_opt = OptionButton.new()
 	_tts_engine_opt.add_item("デフォルトTTS（ブラウザ／OS）")
-	_tts_engine_opt.add_item("AivisSpeech（ローカルPC実行）")
+	_tts_engine_opt.set_item_metadata(_tts_engine_opt.item_count - 1, "default")
+	if AppState.is_chibi_tts_platform_supported():
+		_tts_engine_opt.add_item("chibi-tts（ブラウザ内蔵・軽量日本語）")
+		_tts_engine_opt.set_item_metadata(_tts_engine_opt.item_count - 1, "chibi")
+	if AppState.is_aivis_tts_platform_supported():
+		_tts_engine_opt.add_item("AivisSpeech（ローカルPC実行）")
+		_tts_engine_opt.set_item_metadata(_tts_engine_opt.item_count - 1, "aivis")
 	_tts_engine_opt.add_item("Gemini TTS（要APIキー）")
+	_tts_engine_opt.set_item_metadata(_tts_engine_opt.item_count - 1, "gemini")
 	_tts_engine_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tts_engine_opt.item_selected.connect(func(idx: int) -> void:
-		var vals := ["default", "aivis", "gemini"]
-		var chosen: String = vals[clampi(idx, 0, 2)]
+		var meta: Variant = _tts_engine_opt.get_item_metadata(idx)
+		var chosen: String = str(meta) if meta != null else "default"
 		AppState.update_setting("tts_engine", chosen)
 		_tts_settings_dirty = true
 		if chosen == "aivis":
 			TTSManager.warmup_aivis_speaker()
+		elif chosen == "chibi":
+			TTSManager.warmup_chibi_tts()
 	)
 	r1.add_child(_tts_engine_opt)
 	v.add_child(r1)
@@ -1126,8 +1141,39 @@ func _build_settings_modal() -> PanelContainer:
 	sep.modulate = Color(0.8, 0.7, 0.45, 0.35)
 	v.add_child(sep)
 
-	# AivisSpeech ローカル接続設定
-	var r4 := _make_setting_row("AivisSpeech URL:")
+	# chibi-tts 設定（Web 版限定）
+	_chibi_voice_row = _make_setting_row("chibi-tts 声質:")
+	_chibi_voice_opt = OptionButton.new()
+	for vopt in AppState.CHIBI_VOICE_OPTIONS:
+		_chibi_voice_opt.add_item(str(vopt.get("label", "")))
+	_chibi_voice_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chibi_voice_opt.item_selected.connect(func(idx: int) -> void:
+		var safe_idx := clampi(idx, 0, AppState.CHIBI_VOICE_OPTIONS.size() - 1)
+		var vid := str(AppState.CHIBI_VOICE_OPTIONS[safe_idx].get("id", "mio"))
+		AppState.update_setting("chibi_voice", vid)
+		_tts_settings_dirty = true
+	)
+	_chibi_voice_row.add_child(_chibi_voice_opt)
+	_chibi_voice_row.visible = AppState.is_chibi_tts_platform_supported()
+	v.add_child(_chibi_voice_row)
+
+	_chibi_tone_row = _make_setting_row("chibi-tts 朗読トーン:")
+	_chibi_tone_opt = OptionButton.new()
+	for topt in AppState.CHIBI_TONE_OPTIONS:
+		_chibi_tone_opt.add_item(str(topt.get("label", "")))
+	_chibi_tone_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chibi_tone_opt.item_selected.connect(func(idx: int) -> void:
+		var safe_idx := clampi(idx, 0, AppState.CHIBI_TONE_OPTIONS.size() - 1)
+		var tid := str(AppState.CHIBI_TONE_OPTIONS[safe_idx].get("id", "standard"))
+		AppState.update_setting("chibi_tone", tid)
+		_tts_settings_dirty = true
+	)
+	_chibi_tone_row.add_child(_chibi_tone_opt)
+	_chibi_tone_row.visible = AppState.is_chibi_tts_platform_supported()
+	v.add_child(_chibi_tone_row)
+
+	# AivisSpeech ローカル接続設定（モバイル版では非表示）
+	_aivis_url_row = _make_setting_row("AivisSpeech URL:")
 	_aivis_url_edit = LineEdit.new()
 	_aivis_url_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_aivis_url_edit.placeholder_text = "http://127.0.0.1:10101"
@@ -1143,10 +1189,11 @@ func _build_settings_modal() -> PanelContainer:
 		if cur_url != _aivis_last_fetched_url:
 			_fetch_aivis_speakers()
 	)
-	r4.add_child(_aivis_url_edit)
-	v.add_child(r4)
+	_aivis_url_row.add_child(_aivis_url_edit)
+	_aivis_url_row.visible = AppState.is_aivis_tts_platform_supported()
+	v.add_child(_aivis_url_row)
 
-	var r5 := _make_setting_row("Aivis話者スタイル:")
+	_aivis_spk_row = _make_setting_row("Aivis話者スタイル:")
 	var spk_box := HBoxContainer.new()
 	spk_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spk_box.add_theme_constant_override("separation", 8)
@@ -1158,7 +1205,7 @@ func _build_settings_modal() -> PanelContainer:
 		if meta is int:
 			AppState.update_setting("aivis_speaker", int(meta))
 			_tts_settings_dirty = true
-			if str(AppState.settings.get("tts_engine", "default")) == "aivis":
+			if AppState.get_effective_tts_engine() == "aivis":
 				TTSManager.warmup_aivis_speaker()
 	)
 	spk_box.add_child(_aivis_spk_opt)
@@ -1168,8 +1215,9 @@ func _build_settings_modal() -> PanelContainer:
 	_aivis_spk_refresh_btn.pressed.connect(_fetch_aivis_speakers)
 	spk_box.add_child(_aivis_spk_refresh_btn)
 
-	r5.add_child(spk_box)
-	v.add_child(r5)
+	_aivis_spk_row.add_child(spk_box)
+	_aivis_spk_row.visible = AppState.is_aivis_tts_platform_supported()
+	v.add_child(_aivis_spk_row)
 
 	# Gemini API Key (TTS + Real-time creative generation)
 	var r6 := _make_setting_row("Gemini APIキー:")
@@ -1279,7 +1327,9 @@ func _build_settings_modal() -> PanelContainer:
 	v.add_child(r9)
 
 	_settings_note_lbl = Label.new()
-	_settings_note_lbl.text = "※ AivisSpeechはローカルPCで起動したサーバーに接続します（日本語専用のため「中国語 → 書き下し文」の中国語朗読はスキップされます）。設定値は自動保存され、APIキーはプラットフォームごとの保護領域へ暗号化保存されます（一般設定ファイルやクラウドへは保存されません）。"
+	var chibi_note := "chibi-ttsはブラウザ内で音声合成が完結します（初回のみ約10MBのモデルを取得・キャッシュ、日本語専用）。" if AppState.is_chibi_tts_platform_supported() else ""
+	var aivis_note := "AivisSpeechはローカルPCで起動したサーバーに接続します（日本語専用のため「中国語 → 書き下し文」の中国語朗読はスキップされます）。" if AppState.is_aivis_tts_platform_supported() else ""
+	_settings_note_lbl.text = "※ %s%s設定値は自動保存され、APIキーはプラットフォームごとの保護領域へ暗号化保存されます（一般設定ファイルやクラウドへは保存されません）。" % [chibi_note, aivis_note]
 	_settings_note_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_settings_note_lbl.add_theme_font_size_override("font_size", 13)
 	_settings_note_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_DIM)
@@ -1344,8 +1394,33 @@ func _sync_settings_ui() -> void:
 	if _window_mode_opt != null:
 		var w_mode := AppState.normalize_window_mode(str(AppState.settings.get("window_mode", "maximized")))
 		_window_mode_opt.select(1 if w_mode == "fullscreen" else (2 if w_mode == "windowed" else 0))
-	var eng := str(AppState.settings.get("tts_engine", "default"))
-	_tts_engine_opt.select(1 if eng == "aivis" else (2 if eng == "gemini" else 0))
+	var eng := AppState.get_effective_tts_engine()
+	var eng_sel := 0
+	for i in range(_tts_engine_opt.item_count):
+		if str(_tts_engine_opt.get_item_metadata(i)) == eng:
+			eng_sel = i
+			break
+	_tts_engine_opt.select(eng_sel)
+	if _chibi_voice_row != null:
+		_chibi_voice_row.visible = AppState.is_chibi_tts_platform_supported()
+	if _chibi_tone_row != null:
+		_chibi_tone_row.visible = AppState.is_chibi_tts_platform_supported()
+	if _chibi_voice_opt != null:
+		var cur_chibi_voice := AppState.get_chibi_voice()
+		var cv_sel := 0
+		for i in range(AppState.CHIBI_VOICE_OPTIONS.size()):
+			if str(AppState.CHIBI_VOICE_OPTIONS[i].get("id", "")) == cur_chibi_voice:
+				cv_sel = i
+				break
+		_chibi_voice_opt.select(cv_sel)
+	if _chibi_tone_opt != null:
+		var cur_chibi_tone := AppState.get_chibi_tone()
+		var ct_sel := 0
+		for i in range(AppState.CHIBI_TONE_OPTIONS.size()):
+			if str(AppState.CHIBI_TONE_OPTIONS[i].get("id", "")) == cur_chibi_tone:
+				ct_sel = i
+				break
+		_chibi_tone_opt.select(ct_sel)
 	var k_lang := str(AppState.settings.get("kanshi_lang", "ja"))
 	_kanshi_lang_opt.select(1 if k_lang == "zh" else (2 if k_lang == "zh_ja" else 0))
 	var k_disp := str(AppState.settings.get("kanshi_display_mode", "original_only"))
@@ -1379,8 +1454,13 @@ func _sync_settings_ui() -> void:
 	_read_meaning_chk.button_pressed = bool(AppState.settings.get("read_meaning_tts", false))
 	_kanshi_vertical_chk.button_pressed = bool(AppState.settings.get("kanshi_vertical_mode", true))
 	_vertical_chk.button_pressed = bool(AppState.settings.get("vertical_mode", false))
-	_aivis_url_edit.text = str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101"))
-	_rebuild_aivis_speaker_dropdown()
+	if _aivis_url_row != null:
+		_aivis_url_row.visible = AppState.is_aivis_tts_platform_supported()
+	if _aivis_spk_row != null:
+		_aivis_spk_row.visible = AppState.is_aivis_tts_platform_supported()
+	if AppState.is_aivis_tts_platform_supported():
+		_aivis_url_edit.text = str(AppState.settings.get("aivis_url", "http://127.0.0.1:10101"))
+		_rebuild_aivis_speaker_dropdown()
 	_gemini_key_edit.text = str(AppState.settings.get("gemini_api_key", ""))
 	if _web_remember_key_chk != null:
 		_web_remember_key_chk.set_pressed_no_signal(bool(AppState.settings.get("web_remember_api_key", false)))
@@ -1417,6 +1497,8 @@ func _get_normalized_aivis_url() -> String:
 
 
 func _fetch_aivis_speakers() -> void:
+	if not AppState.is_aivis_tts_platform_supported():
+		return
 	if _aivis_speakers_http == null:
 		return
 	var base_url := _get_normalized_aivis_url()

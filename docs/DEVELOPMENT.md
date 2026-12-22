@@ -54,8 +54,13 @@ Suiko_uta_ni_asobu/
 │   ├── .gdignore            # Godot が docs/ 配下の画像をインポートしないための除外ファイル
 │   ├── DEVELOPMENT.md       # 本ドキュメント
 │   └── screenshots/         # README 用スクリーンショット（1280x720）
+├── web_chibi/
+│   ├── .gdignore            # Godot が web_chibi/ 配下をインポートしないための除外ファイル
+│   ├── chibi_tts_bridge.js  # Web 版 Godot <-> Web Worker 間の chibi-tts ブリッジ
+│   └── chibi_tts_worker.mjs # chibi-runtime (WASM) をバックグラウンド実行する Module Worker
 └── tools/
     ├── .gdignore            # Godot が tools/ 配下をインポートしないための除外ファイル
+    ├── prepare_web_chibi.mjs # Web エクスポート先へ chibi-runtime (tts/yomi のみ) とブリッジを配置
     ├── diversity_matrix.json # AI 創作詩の多様性マトリクス・仮想詩人定義
     ├── build_creative_poems.py    # ジャンル別ソースから poems_creative.json を統合ビルド
     ├── validate_creative_poems.py # スキーマ・返り点・重複・類似度・分布を自動検証
@@ -177,6 +182,7 @@ python tools/audit_tts_readings.py --audit-aivis --include-meaning
 
 - **マルチエンジン対応（`scripts/tts_manager.gd`）**:
   - `default`: デスクトップでは OS 標準 TTS、Web エクスポート時はブラウザの Web Speech API を使用します。
+  - `chibi`（Web 版限定）: ブラウザ内蔵の `chibi-runtime`（WebAssembly SIMD・Web Worker 実行）により、`chibi-tts`＋`chibi-yomi`（ともに `int4`、合計約 10 MB）で 24 kHz 日本語音声を端末内完結で合成します。未選択時はダウンロードを行わず、初回選択時に Hugging Face から SHA-256 検証付きで取得してブラウザの Cache Storage に保存します。話者（`mio` / `yamato`）・朗読トーン（`pitch_shift` / `pitch_range`）・24 句 LRU 先読みキャッシュに対応し、非対応ブラウザや障害時は `default` へ自動フォールバックします。
   - `aivis`: ローカルの AivisSpeech API（デフォルト `http://127.0.0.1:10101`）へ `audio_query` → `synthesis` の 2 段階でリクエストします。接続失敗・タイムアウト時は `default` へ自動フォールバックします。
   - `gemini`: 設定された Gemini API キーを用いて Gemini TTS で音声を生成します。また創作モードではリアルタイム詩歌生成にも利用できます。
 - **API キーの安全な永続化（Fail-Closed 設計）**:
@@ -197,7 +203,10 @@ python tools/audit_tts_readings.py --audit-aivis --include-meaning
 1. Godot 4.8 エディタで `project.godot` を開き、上部メニューの **「プロジェクト」→「エクスポート...」** を開きます。
 2. 対象プリセット（**Windows Desktop** / **Web** / **Android**）を選択します。
    - **Windows Desktop**: `export/windows/酔虎詩に遊ぶ.exe`（`.pck` 埋め込み単一実行ファイル）を出力します。
-   - **Web**: `export/web/index.html` 一式（PWA 対応・Thread Support 無効で汎用静的ホスティング対応）を出力します。
+   - **Web**: `export/web/index.html` 一式（PWA 対応・Thread Support 無効で汎用静的ホスティング対応）を出力します。エクスポート後、以下のコマンドを実行して `chibi-tts` 用の WebAssembly ランタイム（`tts` / `yomi` のみ約 450 KB）およびブリッジ JS を `export/web/chibi/` へ配置してください（GitHub Pages の自動デプロイ `.github/workflows/deploy-pages.yml` でも同じスクリプトが自動実行されます）。
+     ```powershell
+     node tools/prepare_web_chibi.mjs export/web
+     ```
    - **Android**: `export/android/酔虎詩に遊ぶ.aab`（Google Play 提出用 Gradle AAB ビルド・`arm64-v8a` / `x86_64` 対応・署名済み）を出力します。
 3. **「プロジェクトをエクスポート...」** をクリックし、リリースビルドを作成する場合は **「デバッグ付きでエクスポート」のチェックを外して** 保存します。
 

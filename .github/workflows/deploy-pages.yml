@@ -8,6 +8,8 @@ on:
       - "docs/site/**"
       - "docs/screenshots/**"
       - "assets/sprites/app_icon.png"
+      - "web_chibi/**"
+      - "tools/prepare_web_chibi.mjs"
       - ".github/workflows/deploy-pages.yml"
   # release トリガーはタグ（refs/tags/v*）で実行されるため、
   # リポジトリの github-pages 環境ポリシーでタグパターン `v*` を許可している
@@ -57,6 +59,20 @@ jobs:
           fi
           unzip -o "$ZIP_FILE" -d _site/play
           ls -lh _site/play
+
+      - name: Setup Node.js for chibi-tts Web assets
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Bundle chibi-tts Web runtime into /play/chibi/
+        run: |
+          node tools/prepare_web_chibi.mjs _site/play
+          test -f _site/play/chibi/chibi_tts_bridge.js
+          test -f _site/play/chibi/chibi_tts_worker.mjs
+          test -f _site/play/chibi/runtime/dist/tts/web/simd/chibi_tts_bg.wasm
+          test -f _site/play/chibi/runtime/dist/yomi/web/simd/chibi_yomi_bg.wasm
+          grep -q "chibi_tts_bridge.js" _site/play/index.html
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
