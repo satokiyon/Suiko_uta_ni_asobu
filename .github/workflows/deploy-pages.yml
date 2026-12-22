@@ -9,6 +9,8 @@ on:
       - "docs/screenshots/**"
       - "assets/sprites/app_icon.png"
       - ".github/workflows/deploy-pages.yml"
+  # release トリガーはタグ（refs/tags/v*）で実行されるため、
+  # リポジトリの github-pages 環境ポリシーでタグパターン `v*` を許可している
   release:
     types: [published]
   workflow_dispatch:
@@ -43,7 +45,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p _web_zip
-          gh release download --repo "${{ github.repository }}" --pattern '*-web.zip' --dir _web_zip
+          if [ "${{ github.event_name }}" = "release" ] && [ -n "${{ github.event.release.tag_name }}" ]; then
+            gh release download "${{ github.event.release.tag_name }}" --repo "${{ github.repository }}" --pattern '*-web.zip' --dir _web_zip
+          else
+            gh release download --repo "${{ github.repository }}" --pattern '*-web.zip' --dir _web_zip
+          fi
           ZIP_FILE="$(find _web_zip -maxdepth 1 -name '*-web.zip' | head -n 1)"
           if [ -z "$ZIP_FILE" ]; then
             echo "Error: *-web.zip not found in latest release." >&2
