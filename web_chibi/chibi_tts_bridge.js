@@ -58,6 +58,26 @@
   let progress = 0;
   let lastError = "";
   let nextReqId = 1;
+  let availableVoices = ["mio", "yamato"];
+
+  // カスタムモデル（./models/model_manifest.json）が配置されていれば起動時に利用可能話者一覧を先読みする
+  (function probeCustomManifest() {
+    try {
+      const manifestUrl = new URL("./models/model_manifest.json", SCRIPT_URL);
+      fetch(manifestUrl, { cache: "no-cache" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((manifest) => {
+          if (manifest && Array.isArray(manifest.voices) && manifest.voices.length > 0) {
+            availableVoices = manifest.voices.map((v) => String(v));
+          }
+        })
+        .catch(() => {
+          // 未配置時は公式 2 話者（mio, yamato）のまま維持
+        });
+    } catch (_) {
+      // ignore
+    }
+  })();
 
   const stateListeners = new Set();
   const pendingRequests = new Map(); // reqId -> { onDone, onError }
@@ -102,6 +122,9 @@
         state = "ready";
         progress = 100;
         lastError = "";
+        if (Array.isArray(msg.voices) && msg.voices.length > 0) {
+          availableVoices = msg.voices.map((v) => String(v));
+        }
         notifyState();
         return;
       }
@@ -174,6 +197,14 @@
 
     getLastError: function () {
       return lastError;
+    },
+
+    getAvailableVoices: function () {
+      return availableVoices.slice();
+    },
+
+    getAvailableVoicesCsv: function () {
+      return availableVoices.join(",");
     },
 
     addStateListener: function (cb) {
@@ -251,7 +282,7 @@
           type: "speak",
           requestId: reqId,
           text: String(text || ""),
-          voice: String(voice || "mio"),
+          voice: String(voice || "shizuka"),
           speed: Number(speed) || 0.85,
           pitchShift: Number(pitchShift) || 0.0,
           pitchRange: Number(pitchRange) || 0.95,

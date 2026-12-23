@@ -1,0 +1,15 @@
+{
+  "file": "suiko-chibi-tts-int4.gguf",
+  "size": 3106336,
+  "sha256": "bb61f1ad2b101c8e24cf652ba63e4517a93a5e50439eeecf4d8c054be6ce4465",
+  "voices": [
+    "yamato",
+    "mio",
+    "genbu",
+    "shizuka",
+    "oboro",
+    "kasumi"
+  ],
+  "sampleRate": 24000,
+  "license": "Apache-2.0"
+}

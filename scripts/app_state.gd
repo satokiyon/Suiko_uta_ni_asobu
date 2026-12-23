@@ -83,8 +83,12 @@ const GEMINI_LLM_MODEL_OPTIONS := [
 ]
 
 const CHIBI_VOICE_OPTIONS := [
-	{"id": "mio", "label": "女性：mio（穏やかで澄んだ声・標準）"},
-	{"id": "yamato", "label": "男性：yamato（落ち着いた明瞭な声）"},
+	{"id": "shizuka", "label": "女性：shizuka（落ち着いた大人の声・標準）"},
+	{"id": "kasumi", "label": "女性：kasumi（ささやく柔らかな声・夜更け向き）"},
+	{"id": "mio", "label": "女性：mio（若く澄んだ声）"},
+	{"id": "genbu", "label": "男性：genbu（渋く深みのある声・漢詩向き）"},
+	{"id": "oboro", "label": "男性：oboro（ささやく静かな声・夜更け向き）"},
+	{"id": "yamato", "label": "男性：yamato（若く明瞭な声）"},
 ]
 
 const CHIBI_TONE_OPTIONS := [
@@ -125,7 +129,7 @@ const DEFAULT_SETTINGS := {
 	"shuffle_mode": false,
 	"speech_rate": 0.85,
 	"tts_engine": "default", # "default", "chibi" (Web only), "aivis", "gemini"
-	"chibi_voice": "mio",
+	"chibi_voice": "shizuka",
 	"chibi_tone": "standard",
 	"aivis_url": "http://127.0.0.1:10101",
 	"aivis_speaker": 888753760,
@@ -671,8 +675,34 @@ func is_valid_chibi_voice(voice_id: String) -> bool:
 
 
 func get_chibi_voice() -> String:
-	var v_id := str(settings.get("chibi_voice", "mio")).strip_edges()
-	return v_id if is_valid_chibi_voice(v_id) else "mio"
+	var v_id := str(settings.get("chibi_voice", "shizuka")).strip_edges()
+	return v_id if is_valid_chibi_voice(v_id) else "shizuka"
+
+
+## 現在の Web ビルドに搭載されている chibi-tts 話者一覧を CHIBI_VOICE_OPTIONS 形式で返す
+func get_available_chibi_voice_options() -> Array:
+	var available_ids: Dictionary = {}
+	if OS.has_feature("web"):
+		var bridge: Variant = JavaScriptBridge.get_interface("SuikoChibiTTS")
+		if bridge != null:
+			var csv := str(bridge.getAvailableVoicesCsv()).strip_edges()
+			if not csv.is_empty():
+				for part in csv.split(",", false):
+					var vid := part.strip_edges()
+					if not vid.is_empty():
+						available_ids[vid] = true
+	if available_ids.is_empty():
+		available_ids["mio"] = true
+		available_ids["yamato"] = true
+
+	var out: Array = []
+	for opt in CHIBI_VOICE_OPTIONS:
+		var oid := str(opt.get("id", ""))
+		if available_ids.has(oid):
+			out.append(opt)
+	if out.is_empty():
+		out.append(CHIBI_VOICE_OPTIONS[0])
+	return out
 
 
 func is_valid_chibi_tone(tone_id: String) -> bool:

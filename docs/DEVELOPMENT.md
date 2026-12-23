@@ -57,10 +57,12 @@ Suiko_uta_ni_asobu/
 ├── web_chibi/
 │   ├── .gdignore            # Godot が web_chibi/ 配下をインポートしないための除外ファイル
 │   ├── chibi_tts_bridge.js  # Web 版 Godot <-> Web Worker 間の chibi-tts ブリッジ
-│   └── chibi_tts_worker.mjs # chibi-runtime (WASM) をバックグラウンド実行する Module Worker
+│   ├── chibi_tts_worker.mjs # chibi-runtime (WASM) をバックグラウンド実行する Module Worker
+│   └── models/              # （任意）カスタム 6 話者 GGUF モデル & model_manifest.json 配置先
 └── tools/
     ├── .gdignore            # Godot が tools/ 配下をインポートしないための除外ファイル
-    ├── prepare_web_chibi.mjs # Web エクスポート先へ chibi-runtime (tts/yomi のみ) とブリッジを配置
+    ├── prepare_web_chibi.mjs # Web エクスポート先へ chibi-runtime (tts/yomi のみ) とブリッジ・カスタムモデルを配置
+    ├── chibi_voice_training/ # Google Colab 用 chibi-tts 4 話者追加（6 話者モデル化）ノートブック＆ガイド
     ├── diversity_matrix.json # AI 創作詩の多様性マトリクス・仮想詩人定義
     ├── build_creative_poems.py    # ジャンル別ソースから poems_creative.json を統合ビルド
     ├── validate_creative_poems.py # スキーマ・返り点・重複・類似度・分布を自動検証
@@ -182,7 +184,7 @@ python tools/audit_tts_readings.py --audit-aivis --include-meaning
 
 - **マルチエンジン対応（`scripts/tts_manager.gd`）**:
   - `default`: デスクトップでは OS 標準 TTS、Web エクスポート時はブラウザの Web Speech API を使用します。
-  - `chibi`（Web 版限定）: ブラウザ内蔵の `chibi-runtime`（WebAssembly SIMD・Web Worker 実行）により、`chibi-tts`＋`chibi-yomi`（ともに `int4`、合計約 10 MB）で 24 kHz 日本語音声を端末内完結で合成します。未選択時はダウンロードを行わず、初回選択時に Hugging Face から SHA-256 検証付きで取得してブラウザの Cache Storage に保存します。話者（`mio` / `yamato`）・朗読トーン（`pitch_shift` / `pitch_range`）・24 句 LRU 先読みキャッシュに対応し、非対応ブラウザや障害時は `default` へ自動フォールバックします。
+  - `chibi`（Web 版限定）: ブラウザ内蔵の `chibi-runtime`（WebAssembly SIMD・Web Worker 実行）により、`chibi-tts`＋`chibi-yomi`（ともに `int4`、合計約 10 MB）で 24 kHz 日本語音声を端末内完結で合成します。未選択時はダウンロードを行わず、初回選択時に SHA-256 検証付きで取得してブラウザの Cache Storage に保存します。標準 2 話者（`mio` / `yamato`）に加え、`web_chibi/models/` にカスタム 6 話者モデル（`shizuka` / `kasumi` / `genbu` / `oboro` 追加）を配置すると自動で 6 話者すべてが選択肢へ反映されます（学習手順は `tools/chibi_voice_training/README.md` を参照）。朗読トーン（`pitch_shift` / `pitch_range`）・24 句 LRU 先読みキャッシュに対応し、非対応ブラウザや障害時は `default` へ自動フォールバックします。
   - `aivis`: ローカルの AivisSpeech API（デフォルト `http://127.0.0.1:10101`）へ `audio_query` → `synthesis` の 2 段階でリクエストします。接続失敗・タイムアウト時は `default` へ自動フォールバックします。
   - `gemini`: 設定された Gemini API キーを用いて Gemini TTS で音声を生成します。また創作モードではリアルタイム詩歌生成にも利用できます。
 - **API キーの安全な永続化（Fail-Closed 設計）**:

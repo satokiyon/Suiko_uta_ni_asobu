@@ -1144,15 +1144,14 @@ func _build_settings_modal() -> PanelContainer:
 	# chibi-tts 設定（Web 版限定）
 	_chibi_voice_row = _make_setting_row("chibi-tts 声質:")
 	_chibi_voice_opt = OptionButton.new()
-	for vopt in AppState.CHIBI_VOICE_OPTIONS:
-		_chibi_voice_opt.add_item(str(vopt.get("label", "")))
 	_chibi_voice_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chibi_voice_opt.item_selected.connect(func(idx: int) -> void:
-		var safe_idx := clampi(idx, 0, AppState.CHIBI_VOICE_OPTIONS.size() - 1)
-		var vid := str(AppState.CHIBI_VOICE_OPTIONS[safe_idx].get("id", "mio"))
+		var meta: Variant = _chibi_voice_opt.get_item_metadata(idx)
+		var vid := str(meta) if meta != null else "shizuka"
 		AppState.update_setting("chibi_voice", vid)
 		_tts_settings_dirty = true
 	)
+	_rebuild_chibi_voice_dropdown()
 	_chibi_voice_row.add_child(_chibi_voice_opt)
 	_chibi_voice_row.visible = AppState.is_chibi_tts_platform_supported()
 	v.add_child(_chibi_voice_row)
@@ -1405,14 +1404,8 @@ func _sync_settings_ui() -> void:
 		_chibi_voice_row.visible = AppState.is_chibi_tts_platform_supported()
 	if _chibi_tone_row != null:
 		_chibi_tone_row.visible = AppState.is_chibi_tts_platform_supported()
-	if _chibi_voice_opt != null:
-		var cur_chibi_voice := AppState.get_chibi_voice()
-		var cv_sel := 0
-		for i in range(AppState.CHIBI_VOICE_OPTIONS.size()):
-			if str(AppState.CHIBI_VOICE_OPTIONS[i].get("id", "")) == cur_chibi_voice:
-				cv_sel = i
-				break
-		_chibi_voice_opt.select(cv_sel)
+	if AppState.is_chibi_tts_platform_supported():
+		_rebuild_chibi_voice_dropdown()
 	if _chibi_tone_opt != null:
 		var cur_chibi_tone := AppState.get_chibi_tone()
 		var ct_sel := 0
@@ -1490,6 +1483,25 @@ func _sync_settings_ui() -> void:
 				model_sel = i
 				break
 		_gemini_llm_model_opt.select(model_sel)
+
+
+func _rebuild_chibi_voice_dropdown() -> void:
+	if _chibi_voice_opt == null:
+		return
+	var opts := AppState.get_available_chibi_voice_options()
+	var cur_voice := AppState.get_chibi_voice()
+	_chibi_voice_opt.clear()
+	var sel_idx := 0
+	for i in range(opts.size()):
+		var opt: Dictionary = opts[i]
+		var vid := str(opt.get("id", "shizuka"))
+		_chibi_voice_opt.add_item(str(opt.get("label", vid)))
+		var item_idx := _chibi_voice_opt.item_count - 1
+		_chibi_voice_opt.set_item_metadata(item_idx, vid)
+		if vid == cur_voice:
+			sel_idx = item_idx
+	if _chibi_voice_opt.item_count > 0:
+		_chibi_voice_opt.select(sel_idx)
 
 
 func _get_normalized_aivis_url() -> String:

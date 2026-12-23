@@ -3,7 +3,15 @@
 // 24 kHz 16-bit mono PCM (Base64) をメインスレッドへ返す。
 
 import { load, limitPeak } from "./runtime/js/tts.mjs";
+import { fetchChecked } from "./runtime/js/fetch.mjs";
 import { finished, sentences } from "./runtime/js/frontend.js";
+
+const VOICE_FALLBACK_MAP = {
+  shizuka: "mio",
+  kasumi: "mio",
+  genbu: "yamato",
+  oboro: "yamato",
+};
 
 let speaker = null;
 let loadingPromise = null;
@@ -33,6 +41,52 @@ function float32ToPcm16Base64(samples) {
 }
 
 /**
+ * カスタム 6 話者モデル（./models/model_manifest.json）が配置されていれば SHA-256 検証付きで読み込み、
+ * 未配置または読み込み失敗時は公式 2 話者モデル（chibi-tts）へフォールバックする
+ */
+async function loadCustomOrOfficialModel(emitProgress) {
+  try {
+    const manifestUrl = new URL("./models/model_manifest.json", import.meta.url);
+    const res = await fetch(manifestUrl, { cache: "no-cache" });
+    if (res.ok) {
+      const manifest = await res.json();
+      if (
+        manifest &&
+        typeof manifest.file === "string" &&
+        Number.isInteger(manifest.size) &&
+        /^[0-9a-f]{64}$/i.test(String(manifest.sha256 || ""))
+      ) {
+        const modelUrl = new URL(`./models/${manifest.file}`, import.meta.url).href;
+        const bytes = await fetchChecked(
+          modelUrl,
+          { size: manifest.size, sha256: String(manifest.sha256).toLowerCase() },
+          { progress: emitProgress }
+        );
+        return await load(bytes);
+      }
+    }
+  } catch (err) {
+    console.warn("[chibi-tts] カスタムモデル読み込みをスキップし公式モデルへフォールバック:", err);
+  }
+  return await load("chibi-tts", { progress: emitProgress });
+}
+
+function resolveVoiceIndex(spk, voice) {
+  if (typeof voice === "number") {
+    return voice >= 0 && voice < spk.voices.length ? voice : 0;
+  }
+  const name = String(voice || "shizuka");
+  let idx = spk.voices.indexOf(name);
+  if (idx >= 0) return idx;
+  const fallbackName = VOICE_FALLBACK_MAP[name];
+  if (fallbackName) {
+    idx = spk.voices.indexOf(fallbackName);
+    if (idx >= 0) return idx;
+  }
+  return 0;
+}
+
+/**
  * chibi-tts (int4) および chibi-yomi (int4) をロードし、初回コンパイルのウォームアップを行う
  */
 async function ensureLoaded() {
@@ -50,7 +104,7 @@ async function ensureLoaded() {
     };
 
     postMessage({ type: "status", state: "loading", progress: 0 });
-    const loaded = await load("chibi-tts", { progress: emitProgress });
+    const loaded = await loadCustomOrOfficialModel(emitProgress);
 
     // 初回推論時の WASM JIT コンパイル遅延を先に済ませるための軽量ウォームアップ
     try {
@@ -81,7 +135,7 @@ async function handleSpeak(msg) {
   const {
     requestId,
     text,
-    voice = "mio",
+    voice = "shizuka",
     speed = 0.85,
     pitchShift = 0.0,
     pitchRange = 0.95,
@@ -95,10 +149,7 @@ async function handleSpeak(msg) {
     return;
   }
 
-  let voiceIdx = typeof voice === "number" ? voice : spk.voices.indexOf(String(voice));
-  if (voiceIdx < 0 || voiceIdx >= spk.voices.length) {
-    voiceIdx = 0;
-  }
+  const voiceIdx = resolveVoiceIndex(spk, voice);
 
   const clampedSpeed = Math.max(0.5, Math.min(1.6, Number(speed) || 0.85));
   const clampedPitchShift = Math.max(-0.3, Math.min(0.3, Number(pitchShift) || 0.0));

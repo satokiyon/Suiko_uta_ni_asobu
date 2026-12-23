@@ -14,6 +14,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -155,6 +156,35 @@ function main() {
         throw new Error(`ソースファイルが見つかりません: ${src}`);
       }
       fs.copyFileSync(src, path.join(outChibiDir, file));
+    }
+
+    // カスタム 6 話者モデル（web_chibi/models/model_manifest.json）が存在する場合は検証して同梱
+    const customModelsSrc = path.join(REPO_ROOT, "web_chibi", "models");
+    const customManifestSrc = path.join(customModelsSrc, "model_manifest.json");
+    if (fs.existsSync(customManifestSrc)) {
+      const manifest = JSON.parse(fs.readFileSync(customManifestSrc, "utf8"));
+      const modelFile = String(manifest.file || "");
+      const modelSrc = path.join(customModelsSrc, modelFile);
+      if (!modelFile || !fs.existsSync(modelSrc)) {
+        throw new Error(`model_manifest.json が参照するモデルファイルが見つかりません: ${modelSrc}`);
+      }
+      const bytes = fs.readFileSync(modelSrc);
+      const actualSha = crypto.createHash("sha256").update(bytes).digest("hex");
+      if (bytes.length !== manifest.size) {
+        throw new Error(`カスタムモデルのサイズ不一致: manifest=${manifest.size}, actual=${bytes.length}`);
+      }
+      if (actualSha !== String(manifest.sha256 || "").toLowerCase()) {
+        throw new Error(`カスタムモデルのSHA-256不一致: manifest=${manifest.sha256}, actual=${actualSha}`);
+      }
+      const outModelsDir = path.join(outChibiDir, "models");
+      fs.mkdirSync(outModelsDir, { recursive: true });
+      fs.copyFileSync(customManifestSrc, path.join(outModelsDir, "model_manifest.json"));
+      fs.copyFileSync(modelSrc, path.join(outModelsDir, modelFile));
+      console.log(
+        `[prepare_web_chibi] カスタムモデル検証・同梱完了: ${modelFile} (${(bytes.length / 1024 / 1024).toFixed(2)} MB, voices=${(manifest.voices || []).join(",")})`
+      );
+    } else {
+      console.log("[prepare_web_chibi] カスタムモデル未配置のため公式 2 話者モードで構築します");
     }
 
     // 必須ファイルの存在チェック
