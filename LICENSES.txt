@@ -50,15 +50,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-5. chibi-tts / chibi-yomi / chibi-runtime (Web Edition Optional TTS)
---------------------------------------------------------------------
+5. chibi-tts / chibi-yomi / chibi-runtime / Chibi-TTS_cpp (Web & Android TTS)
+-----------------------------------------------------------------------------
 The Web edition bundles WebAssembly runtime modules from `chibi-runtime`
-and optionally downloads `chibi-tts` and `chibi-yomi` model weights developed
-by Simulacra Inc.
+and the Android edition bundles the Pure C++17 inference engine from
+`Chibi-TTS_cpp` (by @nnn112358), running `chibi-tts` and `chibi-yomi`
+model weights developed by Simulacra Inc.
 
 - https://github.com/simulacra-inc/chibi-tts
 - https://github.com/simulacra-inc/chibi-yomi
 - https://github.com/simulacra-inc/chibi-runtime
+- https://github.com/nnn112358/Chibi-TTS_cpp
 
 Licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0

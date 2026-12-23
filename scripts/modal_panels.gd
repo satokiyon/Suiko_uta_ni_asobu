@@ -934,7 +934,8 @@ func _build_settings_modal() -> PanelContainer:
 	_tts_engine_opt.add_item("デフォルトTTS（ブラウザ／OS）")
 	_tts_engine_opt.set_item_metadata(_tts_engine_opt.item_count - 1, "default")
 	if AppState.is_chibi_tts_platform_supported():
-		_tts_engine_opt.add_item("chibi-tts（ブラウザ内蔵・軽量日本語）")
+		var chibi_label := "chibi-tts（アプリ内蔵・オフライン日本語）" if OS.has_feature("android") else "chibi-tts（ブラウザ内蔵・軽量日本語）"
+		_tts_engine_opt.add_item(chibi_label)
 		_tts_engine_opt.set_item_metadata(_tts_engine_opt.item_count - 1, "chibi")
 	if AppState.is_aivis_tts_platform_supported():
 		_tts_engine_opt.add_item("AivisSpeech（ローカルPC実行）")
@@ -1326,7 +1327,12 @@ func _build_settings_modal() -> PanelContainer:
 	v.add_child(r9)
 
 	_settings_note_lbl = Label.new()
-	var chibi_note := "chibi-ttsはブラウザ内で音声合成が完結します（初回のみ約10MBのモデルを取得・キャッシュ、日本語専用）。" if AppState.is_chibi_tts_platform_supported() else ""
+	var chibi_note := ""
+	if AppState.is_chibi_tts_platform_supported():
+		if OS.has_feature("android"):
+			chibi_note = "chibi-ttsはアプリ内蔵エンジンでオフライン朗読します（日本語専用）。"
+		else:
+			chibi_note = "chibi-ttsはブラウザ内で音声合成が完結します（初回のみモデルを取得・キャッシュ、日本語専用）。"
 	var aivis_note := "AivisSpeechはローカルPCで起動したサーバーに接続します（日本語専用のため「中国語 → 書き下し文」の中国語朗読はスキップされます）。" if AppState.is_aivis_tts_platform_supported() else ""
 	_settings_note_lbl.text = "※ %s%s設定値は自動保存され、APIキーはプラットフォームごとの保護領域へ暗号化保存されます（一般設定ファイルやクラウドへは保存されません）。" % [chibi_note, aivis_note]
 	_settings_note_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

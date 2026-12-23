@@ -46,3 +46,4 @@ tools/bgm_raw/
 
 # Agent / tool local session data
 .github/context-mode/
+__pycache__/

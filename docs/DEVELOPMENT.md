@@ -58,10 +58,16 @@ Suiko_uta_ni_asobu/
 │   ├── .gdignore            # Godot が web_chibi/ 配下をインポートしないための除外ファイル
 │   ├── chibi_tts_bridge.js  # Web 版 Godot <-> Web Worker 間の chibi-tts ブリッジ
 │   ├── chibi_tts_worker.mjs # chibi-runtime (WASM) をバックグラウンド実行する Module Worker
-│   └── models/              # （任意）カスタム 6 話者 GGUF モデル & model_manifest.json 配置先
+│   └── models/              # カスタム 6 話者 GGUF モデル & model_manifest.json 配置先
+├── android_chibi_plugin/
+│   ├── .gdignore            # Godot が android_chibi_plugin/ 配下をインポートしないための除外ファイル
+│   ├── src/main/java/...    # Godot Android Plugin v2 (SuikoChibiTtsPlugin.kt)
+│   ├── src/main/cpp/        # Chibi-TTS_cpp JNI ラッパー (chibi_jni.cpp) & CMakeLists.txt
+│   └── assets/chibi/        # Android 版 6 話者モデル (model.bin) 配置先
 └── tools/
     ├── .gdignore            # Godot が tools/ 配下をインポートしないための除外ファイル
     ├── prepare_web_chibi.mjs # Web エクスポート先へ chibi-runtime (tts/yomi のみ) とブリッジ・カスタムモデルを配置
+    ├── setup_android_chibi.mjs # Android Gradle テンプレートへ Chibi-TTS_cpp JNI プラグインと model.bin を統合
     ├── chibi_voice_training/ # Google Colab 用 chibi-tts 4 話者追加（6 話者モデル化）ノートブック＆ガイド
     ├── diversity_matrix.json # AI 創作詩の多様性マトリクス・仮想詩人定義
     ├── build_creative_poems.py    # ジャンル別ソースから poems_creative.json を統合ビルド
@@ -209,7 +215,10 @@ python tools/audit_tts_readings.py --audit-aivis --include-meaning
      ```powershell
      node tools/prepare_web_chibi.mjs export/web
      ```
-   - **Android**: `export/android/酔虎詩に遊ぶ.aab`（Google Play 提出用 Gradle AAB ビルド・`arm64-v8a` / `x86_64` 対応・署名済み）を出力します。
+   - **Android**: `export/android/酔虎詩に遊ぶ.aab`（Google Play 提出用 Gradle AAB ビルド・`arm64-v8a` / `x86_64` 対応・署名済み）を出力します。Android ビルドテンプレートの初回セットアップ後、または `android_chibi_plugin/` 更新後に以下を実行して `Chibi-TTS_cpp` JNI プラグインおよび 6 話者 `model.bin` を `android/build/` へ同期してください。
+     ```powershell
+     node tools/setup_android_chibi.mjs
+     ```
 3. **「プロジェクトをエクスポート...」** をクリックし、リリースビルドを作成する場合は **「デバッグ付きでエクスポート」のチェックを外して** 保存します。
 
 > [!NOTE]

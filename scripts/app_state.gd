@@ -189,6 +189,11 @@ func _ready() -> void:
 		var local_payload := _load_local_settings_payload()
 		if not local_payload.is_empty():
 			_apply_loaded_payload(local_payload)
+		elif OS.has_feature("android") and Engine.has_singleton("SuikoChibiTTS"):
+			# Android 新規ユーザーは内蔵 chibi-tts（shizuka）を初期デフォルトにする
+			var android_chibi: Object = Engine.get_singleton("SuikoChibiTTS")
+			if android_chibi != null and bool(android_chibi.call("isSupported")):
+				settings["tts_engine"] = "chibi"
 	call_deferred("apply_window_mode", str(settings.get("window_mode", "maximized")), true)
 	_hydrate_from_storage()
 	_start_auto_save()
@@ -649,7 +654,7 @@ func get_gemini_llm_model() -> String:
 
 
 func is_chibi_tts_platform_supported() -> bool:
-	return OS.has_feature("web")
+	return OS.has_feature("web") or OS.has_feature("android")
 
 
 func is_aivis_tts_platform_supported() -> bool:
@@ -679,13 +684,22 @@ func get_chibi_voice() -> String:
 	return v_id if is_valid_chibi_voice(v_id) else "shizuka"
 
 
-## 現在の Web ビルドに搭載されている chibi-tts 話者一覧を CHIBI_VOICE_OPTIONS 形式で返す
+## 現在のビルドに搭載されている chibi-tts 話者一覧を CHIBI_VOICE_OPTIONS 形式で返す
 func get_available_chibi_voice_options() -> Array:
 	var available_ids: Dictionary = {}
 	if OS.has_feature("web"):
 		var bridge: Variant = JavaScriptBridge.get_interface("SuikoChibiTTS")
 		if bridge != null:
 			var csv := str(bridge.getAvailableVoicesCsv()).strip_edges()
+			if not csv.is_empty():
+				for part in csv.split(",", false):
+					var vid := part.strip_edges()
+					if not vid.is_empty():
+						available_ids[vid] = true
+	elif OS.has_feature("android") and Engine.has_singleton("SuikoChibiTTS"):
+		var plugin: Object = Engine.get_singleton("SuikoChibiTTS")
+		if plugin != null:
+			var csv := str(plugin.call("getAvailableVoicesCsv")).strip_edges()
 			if not csv.is_empty():
 				for part in csv.split(",", false):
 					var vid := part.strip_edges()

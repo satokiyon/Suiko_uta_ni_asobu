@@ -94,7 +94,7 @@ var _prefetch_condition_key: String = ""
 var _web_onend_cb: Variant = null
 var _web_onerror_cb: Variant = null
 
-# chibi-tts（Web 版ブラウザ内蔵 WASM）の状態・LRU 先読みキャッシュ・JS コールバック保持
+# chibi-tts（Web 版 WASM / Android 版 Chibi-TTS_cpp ネイティブ）の状態・LRU 先読みキャッシュ
 const CHIBI_AUDIO_CACHE_MAX := 24
 const CHIBI_LOAD_TIMEOUT := 45.0
 const CHIBI_SYNTH_TIMEOUT := 15.0
@@ -116,6 +116,8 @@ var _chibi_done_cb: Variant = null
 var _chibi_err_cb: Variant = null
 var _chibi_prefetch_done_cb: Variant = null
 var _chibi_prefetch_err_cb: Variant = null
+var _chibi_android_plugin: Object = null
+var _chibi_android_signals_connected: bool = false
 
 # OS 標準 TTS（Android / Windows / macOS 等）の発話 ID・初期化待機状態
 var _native_utterance_id: int = 0
@@ -783,7 +785,7 @@ func _stop_native_tts() -> void:
 
 
 # -------------------------------------------------------------------------
-# chibi-tts (Web 版ブラウザ内蔵 WASM ランタイム)
+# chibi-tts (Web 版ブラウザ内蔵 WASM / Android 版 Chibi-TTS_cpp ネイティブ)
 # -------------------------------------------------------------------------
 func _get_chibi_bridge() -> Variant:
 	if not OS.has_feature("web"):
@@ -792,6 +794,68 @@ func _get_chibi_bridge() -> Variant:
 	if bridge == null:
 		return null
 	return bridge
+
+
+func _get_chibi_android_plugin() -> Object:
+	if not OS.has_feature("android"):
+		return null
+	if _chibi_android_plugin == null and Engine.has_singleton("SuikoChibiTTS"):
+		_chibi_android_plugin = Engine.get_singleton("SuikoChibiTTS")
+	if _chibi_android_plugin != null and not _chibi_android_signals_connected:
+		_chibi_android_signals_connected = true
+		if _chibi_android_plugin.has_signal("state_changed"):
+			_chibi_android_plugin.connect("state_changed", Callable(self, "_on_chibi_android_state_changed"))
+		if _chibi_android_plugin.has_signal("synth_done"):
+			_chibi_android_plugin.connect("synth_done", Callable(self, "_on_chibi_android_synth_done"))
+		if _chibi_android_plugin.has_signal("synth_error"):
+			_chibi_android_plugin.connect("synth_error", Callable(self, "_on_chibi_android_synth_error"))
+	return _chibi_android_plugin
+
+
+func _on_chibi_android_state_changed(st: String, pct: int, err_msg: String) -> void:
+	_on_chibi_state_changed([st, pct, err_msg])
+
+
+func _on_chibi_android_synth_done(req_id: int, pcm_bytes: PackedByteArray, sample_rate: int) -> void:
+	var wav := _decode_pcm16_bytes_to_wav(pcm_bytes, sample_rate)
+	if req_id == _chibi_active_req_id and _chibi_active_req_token == _recital_token:
+		_chibi_active_req_id = -1
+		_chibi_active_req_token = -1
+		_chibi_waiting_elapsed = 0.0
+		if not is_playing or is_paused or _seg_state != SegState.WAITING_CHIBI:
+			return
+		if wav == null:
+			push_warning("[TTSManager] chibi-tts Android PCMデコード失敗")
+			_fallback_from_chibi("chibi-tts 音声データの変換に失敗しました（デフォルトTTSを使用）")
+			return
+		if not _chibi_current_cache_key.is_empty():
+			_put_chibi_cache(_chibi_current_cache_key, wav)
+		_play_chibi_wav(wav)
+		return
+	if req_id == _chibi_prefetch_req_id:
+		var cache_key := _chibi_prefetch_in_flight_key
+		_chibi_prefetch_req_id = -1
+		_chibi_prefetch_in_flight_key = ""
+		if wav != null:
+			_put_chibi_cache(cache_key, wav)
+			if _waiting_for_chibi_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_CHIBI:
+				_waiting_for_chibi_prefetch_key = ""
+				_chibi_waiting_elapsed = 0.0
+				_play_chibi_wav(wav)
+			else:
+				_schedule_next_chibi_prefetch()
+		elif _waiting_for_chibi_prefetch_key == cache_key and is_playing and not is_paused and _seg_state == SegState.WAITING_CHIBI:
+			_waiting_for_chibi_prefetch_key = ""
+			if _seg_index >= 0 and _seg_index < _segments.size():
+				var seg: Dictionary = _segments[_seg_index]
+				_request_chibi_segment_direct(str(seg.get("text", "")), AppState.get_chibi_voice(), AppState.get_chibi_tone_params(), cache_key)
+
+
+func _on_chibi_android_synth_error(req_id: int, code: String, msg: String) -> void:
+	if req_id == _chibi_active_req_id and _chibi_active_req_token == _recital_token:
+		_on_chibi_synth_error([req_id, code, msg])
+	elif req_id == _chibi_prefetch_req_id:
+		_on_chibi_prefetch_error([req_id, code, msg])
 
 
 func _ensure_chibi_callbacks() -> void:
@@ -820,6 +884,15 @@ func _ensure_chibi_callbacks() -> void:
 
 
 func warmup_chibi_tts() -> void:
+	if OS.has_feature("android"):
+		var plugin := _get_chibi_android_plugin()
+		if plugin == null or not bool(plugin.call("isSupported")):
+			return
+		if str(plugin.call("getState")) == "ready":
+			_chibi_ready_notified = true
+			return
+		plugin.call("warmup")
+		return
 	var bridge: Variant = _get_chibi_bridge()
 	if bridge == null:
 		return
@@ -840,6 +913,9 @@ func _on_chibi_state_changed(args: Array) -> void:
 	var pct := int(args[1]) if args.size() >= 2 else 0
 	var err_msg := str(args[2]) if args.size() >= 3 else ""
 	if st == "loading":
+		if OS.has_feature("android"):
+			# Android 内蔵モデルは一瞬で展開・初期化されるため進捗トーストは抑制する
+			return
 		var bucket := int(pct / 25) * 25
 		if bucket != _chibi_last_notified_bucket:
 			_chibi_last_notified_bucket = bucket
@@ -851,7 +927,8 @@ func _on_chibi_state_changed(args: Array) -> void:
 		_chibi_last_notified_bucket = 100
 		if not _chibi_ready_notified:
 			_chibi_ready_notified = true
-			AppState.status_message.emit("chibi-tts の準備が完了しました")
+			if not OS.has_feature("android"):
+				AppState.status_message.emit("chibi-tts の準備が完了しました")
 	elif st == "error":
 		_chibi_last_notified_bucket = -1
 		if not err_msg.is_empty():
@@ -877,9 +954,14 @@ func _put_chibi_cache(cache_key: String, wav: AudioStreamWAV) -> void:
 
 func _cancel_active_chibi_request() -> void:
 	if _chibi_active_req_id >= 0:
-		var bridge: Variant = _get_chibi_bridge()
-		if bridge != null:
-			bridge.cancel(_chibi_active_req_id)
+		if OS.has_feature("android"):
+			var plugin := _get_chibi_android_plugin()
+			if plugin != null:
+				plugin.call("cancel", _chibi_active_req_id)
+		else:
+			var bridge: Variant = _get_chibi_bridge()
+			if bridge != null:
+				bridge.cancel(_chibi_active_req_id)
 	_chibi_active_req_id = -1
 	_chibi_active_req_token = -1
 	_chibi_waiting_elapsed = 0.0
@@ -888,19 +970,20 @@ func _cancel_active_chibi_request() -> void:
 func cancel_chibi_prefetch() -> void:
 	_chibi_prefetch_token += 1
 	if _chibi_prefetch_req_id >= 0:
-		var bridge: Variant = _get_chibi_bridge()
-		if bridge != null:
-			bridge.cancel(_chibi_prefetch_req_id)
+		if OS.has_feature("android"):
+			var plugin := _get_chibi_android_plugin()
+			if plugin != null:
+				plugin.call("cancel", _chibi_prefetch_req_id)
+		else:
+			var bridge: Variant = _get_chibi_bridge()
+			if bridge != null:
+				bridge.cancel(_chibi_prefetch_req_id)
 	_chibi_prefetch_req_id = -1
 	_chibi_prefetch_in_flight_key = ""
 	_waiting_for_chibi_prefetch_key = ""
 
 
-func _decode_pcm16_base64_to_wav(b64_data: String, sample_rate: int = 24000) -> AudioStreamWAV:
-	var trimmed := b64_data.strip_edges()
-	if trimmed.is_empty():
-		return null
-	var raw := Marshalls.base64_to_raw(trimmed)
+func _decode_pcm16_bytes_to_wav(raw: PackedByteArray, sample_rate: int = 24000) -> AudioStreamWAV:
 	if raw.is_empty():
 		return null
 	var wav := AudioStreamWAV.new()
@@ -909,6 +992,13 @@ func _decode_pcm16_base64_to_wav(b64_data: String, sample_rate: int = 24000) -> 
 	wav.stereo = false
 	wav.data = raw
 	return wav
+
+
+func _decode_pcm16_base64_to_wav(b64_data: String, sample_rate: int = 24000) -> AudioStreamWAV:
+	var trimmed := b64_data.strip_edges()
+	if trimmed.is_empty():
+		return null
+	return _decode_pcm16_bytes_to_wav(Marshalls.base64_to_raw(trimmed), sample_rate)
 
 
 func _fallback_from_chibi(reason_msg: String) -> void:
@@ -928,13 +1018,23 @@ func _handle_chibi_timeout() -> void:
 
 
 func _speak_chibi_segment(text: String) -> void:
-	var bridge: Variant = _get_chibi_bridge()
-	if bridge == null:
-		_fallback_from_chibi("chibi-tts ランタイムが未配置のためデフォルトTTSで朗読します")
-		return
-	if not bool(bridge.isSupported()):
-		_fallback_from_chibi("このブラウザは chibi-tts（WASM SIMD）非対応のためデフォルトTTSを使用します")
-		return
+	var is_android := OS.has_feature("android")
+	var cur_state := "idle"
+	if is_android:
+		var plugin := _get_chibi_android_plugin()
+		if plugin == null or not bool(plugin.call("isSupported")):
+			_fallback_from_chibi("chibi-tts 内蔵モデルが利用できないためデフォルトTTSで朗読します")
+			return
+		cur_state = str(plugin.call("getState"))
+	else:
+		var bridge: Variant = _get_chibi_bridge()
+		if bridge == null:
+			_fallback_from_chibi("chibi-tts ランタイムが未配置のためデフォルトTTSで朗読します")
+			return
+		if not bool(bridge.isSupported()):
+			_fallback_from_chibi("このブラウザは chibi-tts（WASM SIMD）非対応のためデフォルトTTSを使用します")
+			return
+		cur_state = str(bridge.getState())
 
 	var voice := AppState.get_chibi_voice()
 	var tone_params := AppState.get_chibi_tone_params()
@@ -953,7 +1053,7 @@ func _speak_chibi_segment(text: String) -> void:
 	if _chibi_prefetch_req_id >= 0 and _chibi_prefetch_in_flight_key == cache_key:
 		_seg_state = SegState.WAITING_CHIBI
 		_chibi_waiting_elapsed = 0.0
-		_chibi_waiting_timeout = CHIBI_LOAD_TIMEOUT if str(bridge.getState()) != "ready" else CHIBI_SYNTH_TIMEOUT
+		_chibi_waiting_timeout = CHIBI_LOAD_TIMEOUT if cur_state != "ready" else CHIBI_SYNTH_TIMEOUT
 		_waiting_for_chibi_prefetch_key = cache_key
 		return
 
@@ -961,6 +1061,24 @@ func _speak_chibi_segment(text: String) -> void:
 
 
 func _request_chibi_segment_direct(text: String, voice: String, tone_params: Dictionary, cache_key: String) -> void:
+	var pitch_shift := float(tone_params.get("pitch_shift", 0.0))
+	var pitch_range := float(tone_params.get("pitch_range", 0.95))
+
+	if OS.has_feature("android"):
+		var plugin := _get_chibi_android_plugin()
+		if plugin == null or not bool(plugin.call("isSupported")):
+			_fallback_from_chibi("chibi-tts 内蔵モデルが利用できないためデフォルトTTSを使用します")
+			return
+		_cancel_active_chibi_request()
+		var is_ready := (str(plugin.call("getState")) == "ready")
+		_chibi_current_cache_key = cache_key
+		_chibi_active_req_token = _recital_token
+		_chibi_waiting_elapsed = 0.0
+		_chibi_waiting_timeout = CHIBI_SYNTH_TIMEOUT if is_ready else CHIBI_LOAD_TIMEOUT
+		_seg_state = SegState.WAITING_CHIBI
+		_chibi_active_req_id = int(plugin.call("synthesize", text, voice, _current_rate, pitch_shift, pitch_range, 0))
+		return
+
 	var bridge: Variant = _get_chibi_bridge()
 	if bridge == null:
 		_fallback_from_chibi("chibi-tts に接続できないためデフォルトTTSを使用します")
@@ -976,8 +1094,6 @@ func _request_chibi_segment_direct(text: String, voice: String, tone_params: Dic
 	_chibi_waiting_timeout = CHIBI_SYNTH_TIMEOUT if is_ready else CHIBI_LOAD_TIMEOUT
 	_seg_state = SegState.WAITING_CHIBI
 
-	var pitch_shift := float(tone_params.get("pitch_shift", 0.0))
-	var pitch_range := float(tone_params.get("pitch_range", 0.95))
 	_chibi_active_req_id = int(bridge.synthesize(
 		text,
 		voice,
@@ -1115,11 +1231,22 @@ func _schedule_next_chibi_prefetch() -> void:
 		return
 	if _chibi_prefetch_req_id >= 0:
 		return
-	var bridge: Variant = _get_chibi_bridge()
-	if bridge == null or not bool(bridge.isSupported()):
-		return
-	if str(bridge.getState()) != "ready":
-		return
+
+	var is_android := OS.has_feature("android")
+	var plugin: Object = null
+	var bridge: Variant = null
+	if is_android:
+		plugin = _get_chibi_android_plugin()
+		if plugin == null or not bool(plugin.call("isSupported")):
+			return
+		if str(plugin.call("getState")) != "ready":
+			return
+	else:
+		bridge = _get_chibi_bridge()
+		if bridge == null or not bool(bridge.isSupported()):
+			return
+		if str(bridge.getState()) != "ready":
+			return
 
 	var voice := AppState.get_chibi_voice()
 	var tone_params := AppState.get_chibi_tone_params()
@@ -1129,22 +1256,25 @@ func _schedule_next_chibi_prefetch() -> void:
 	if next_txt.is_empty():
 		return
 
-	_ensure_chibi_callbacks()
 	var cache_key := _build_chibi_cache_key(voice, tone_id, rate, next_txt)
 	_chibi_prefetch_token += 1
 	_chibi_prefetch_in_flight_key = cache_key
 	var pitch_shift := float(tone_params.get("pitch_shift", 0.0))
 	var pitch_range := float(tone_params.get("pitch_range", 0.95))
-	_chibi_prefetch_req_id = int(bridge.synthesize(
-		next_txt,
-		voice,
-		rate,
-		pitch_shift,
-		pitch_range,
-		0,
-		_chibi_prefetch_done_cb,
-		_chibi_prefetch_err_cb
-	))
+	if is_android:
+		_chibi_prefetch_req_id = int(plugin.call("synthesize", next_txt, voice, rate, pitch_shift, pitch_range, 0))
+	else:
+		_ensure_chibi_callbacks()
+		_chibi_prefetch_req_id = int(bridge.synthesize(
+			next_txt,
+			voice,
+			rate,
+			pitch_shift,
+			pitch_range,
+			0,
+			_chibi_prefetch_done_cb,
+			_chibi_prefetch_err_cb
+		))
 
 
 func _on_chibi_prefetch_done(args: Array) -> void:
