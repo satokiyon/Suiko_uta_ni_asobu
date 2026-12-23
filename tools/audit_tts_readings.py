@@ -21,6 +21,7 @@ import argparse
 import concurrent.futures
 import json
 import re
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -30,6 +31,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 NORMALIZER_PATH = ROOT_DIR / "scripts" / "tts_reading_normalizer.gd"
 CREATIVE_PATH = ROOT_DIR / "assets" / "data" / "poems_creative.json"
 CLASSIC_PATH = ROOT_DIR / "assets" / "data" / "poems_classic.json"
+CHIBI_BATCH_SCRIPT = ROOT_DIR / "tools" / "chibi_yomi_batch.mjs"
 
 TABLE_NAMES = [
     "_KANSHI_RAW",
@@ -293,16 +295,174 @@ def detect_risk_flags(raw_text: str, norm_text: str, poem_type: str, seg_idx: in
     return flags
 
 
+def load_poems_for_dataset(dataset: str, genre_filter: str) -> list[dict]:
+    poems: list[dict] = []
+    if dataset in ("all", "classic"):
+        poems.extend(json.loads(CLASSIC_PATH.read_text(encoding="utf-8")))
+    if dataset in ("all", "creative"):
+        poems.extend(json.loads(CREATIVE_PATH.read_text(encoding="utf-8")))
+    if genre_filter != "all":
+        poems = [p for p in poems if p["type"] == genre_filter]
+    return poems
+
+
+def query_chibi_yomi_batch(texts: list[str]) -> dict[str, dict]:
+    """Node.js の tools/chibi_yomi_batch.mjs 経由で Web 本番同一の chibi-yomi WASM 推論を実行する。"""
+    if not CHIBI_BATCH_SCRIPT.exists():
+        raise FileNotFoundError(f"chibi-yomi バッチランナーが見つかりません: {CHIBI_BATCH_SCRIPT}")
+    payload = json.dumps({"texts": texts}, ensure_ascii=False)
+    proc = subprocess.run(
+        ["node", str(CHIBI_BATCH_SCRIPT)],
+        input=payload,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        cwd=str(ROOT_DIR),
+        check=False,
+    )
+    if proc.stderr.strip():
+        print(proc.stderr.strip(), file=sys.stderr)
+    if proc.returncode != 0:
+        raise RuntimeError(f"chibi_yomi_batch.mjs が異常終了しました (code={proc.returncode})")
+    data = json.loads(proc.stdout)
+    return data.get("results", {})
+
+
+def detect_chibi_extra_flags(norm_text: str, res: dict) -> list[str]:
+    flags: list[str] = []
+    if res.get("error"):
+        flags.append(f"yomi_error({res['error']})")
+    if not res.get("reading"):
+        flags.append("empty_reading")
+    return flags
+
+
+def run_chibi_audit(
+    sim: NormalizerSim,
+    dataset: str,
+    genre_filter: str,
+    include_meaning: bool,
+) -> dict:
+    poems = load_poems_for_dataset(dataset, genre_filter)
+
+    unique_texts: list[str] = []
+    seen_texts: set[str] = set()
+    poem_jobs: list[tuple[dict, list[dict], str]] = []
+
+    def add_unique(t: str) -> None:
+        if t and t not in seen_texts:
+            seen_texts.add(t)
+            unique_texts.append(t)
+
+    for p in poems:
+        segs = sim.build_recital_segments(p["text"], p["type"], "poem")
+        for s in segs:
+            add_unique(s["text"])
+        meaning_norm = sim.normalize_for_tts(p.get("meaning", ""), p["type"], "meaning") if include_meaning else ""
+        if include_meaning and meaning_norm:
+            add_unique(meaning_norm)
+        poem_jobs.append((p, segs, meaning_norm))
+
+    cache = query_chibi_yomi_batch(unique_texts)
+
+    results: list[dict] = []
+    flagged_count = 0
+    flagged_meaning_count = 0
+    for p, segs, meaning_norm in poem_jobs:
+        seg_out: list[dict] = []
+        for idx, s in enumerate(segs):
+            res = cache.get(s["text"], {})
+            mora_count = int(res.get("mora_count", 0))
+            flags = detect_risk_flags(s["raw_text"], s["text"], p["type"], idx, len(segs), mora_count)
+            flags.extend(detect_chibi_extra_flags(s["text"], res))
+            if flags:
+                flagged_count += 1
+            seg_out.append({
+                "raw": s["raw_text"],
+                "norm": s["text"],
+                "reading": res.get("tokens", ""),
+                "plain_kana": res.get("reading", ""),
+                "mora_count": mora_count,
+                "phrase_count": int(res.get("phrase_count", 0)),
+                "flags": flags,
+                "error": res.get("error", ""),
+            })
+        item = {
+            "id": p["id"],
+            "mode": p.get("mode", ""),
+            "type": p["type"],
+            "author": p["author"],
+            "title": p["title"],
+            "segments": seg_out,
+        }
+        if include_meaning and meaning_norm:
+            mres = cache.get(meaning_norm, {})
+            mflags: list[str] = []
+            if ASCII_SYM_RE.search(meaning_norm):
+                mflags.append("ascii_or_symbol")
+            if HIST_KANA_RE.search(meaning_norm):
+                mflags.append("historical_kana")
+            mflags.extend(detect_chibi_extra_flags(meaning_norm, mres))
+            if mflags:
+                flagged_meaning_count += 1
+            item["meaning"] = {
+                "raw": p.get("meaning", ""),
+                "norm": meaning_norm,
+                "reading": mres.get("tokens", ""),
+                "plain_kana": mres.get("reading", ""),
+                "mora_count": int(mres.get("mora_count", 0)),
+                "flags": mflags,
+                "error": mres.get("error", ""),
+            }
+        results.append(item)
+
+    return {
+        "engine": "chibi-yomi:int4",
+        "dataset": dataset,
+        "poem_count": len(results),
+        "unique_queries": len(unique_texts),
+        "flagged_segments": flagged_count,
+        "flagged_meanings": flagged_meaning_count,
+        "items": results,
+    }
+
+
+def print_compare_before(before_path: Path, report: dict) -> None:
+    before_rep = json.loads(before_path.read_text(encoding="utf-8"))
+    before_map = {it["id"]: it for it in before_rep["items"]}
+    changed_poems = 0
+    changed_segs = 0
+    changed_meanings = 0
+    for it in report["items"]:
+        b_it = before_map.get(it["id"])
+        if not b_it:
+            continue
+        poem_changed = False
+        for bs, as_ in zip(b_it["segments"], it["segments"]):
+            if bs["plain_kana"] != as_["plain_kana"]:
+                changed_segs += 1
+                poem_changed = True
+        if poem_changed:
+            changed_poems += 1
+        bm = b_it.get("meaning")
+        am = it.get("meaning")
+        if bm and am and bm.get("plain_kana") != am.get("plain_kana"):
+            changed_meanings += 1
+    print(
+        f"修正前比較: 本文の読みが変化した詩 {changed_poems} 首 / セグメント {changed_segs} 件 / "
+        f"現代語訳の変化 {changed_meanings} 首"
+    )
+
+
 def run_aivis_audit(
     sim: NormalizerSim,
     base_url: str,
     genre_filter: str,
     include_meaning: bool,
     workers: int = 8,
+    dataset: str = "creative",
 ) -> dict:
-    poems = json.loads(CREATIVE_PATH.read_text(encoding="utf-8"))
-    if genre_filter != "all":
-        poems = [p for p in poems if p["type"] == genre_filter]
+    poems = load_poems_for_dataset(dataset, genre_filter)
 
     speaker_id = get_aivis_speaker_id(base_url)
 
@@ -370,16 +530,18 @@ def run_aivis_audit(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="TTS 読み正規化辞書の静的Lint・AivisSpeech実測監査スクリプト")
+    parser = argparse.ArgumentParser(description="TTS 読み正規化辞書の静的Lint・AivisSpeech / chibi-yomi 実測監査スクリプト")
     parser.add_argument("--offline-lint", action="store_true", help="オフライン静的Lintを実行")
     parser.add_argument("--snapshot-classic", type=Path, help="poems_classic.jsonの正規化スナップショットを保存")
     parser.add_argument("--diff-classic", type=Path, help="保存済みスナップショットとpoems_classic.jsonの差分を表示")
-    parser.add_argument("--audit-aivis", action="store_true", help="AivisSpeech APIで創作詩を実測検証")
+    parser.add_argument("--audit-aivis", action="store_true", help="AivisSpeech APIで詩を実測検証")
+    parser.add_argument("--audit-chibi", action="store_true", help="chibi-yomi (WASM int4) で詩を実測検証")
+    parser.add_argument("--dataset", default=None, choices=["all", "classic", "creative"], help="監査対象データセット（--audit-chibi時はデフォルトall、--audit-aivis時はデフォルトcreative）")
     parser.add_argument("--aivis-url", default="http://127.0.0.1:10101", help="AivisSpeech API URL")
     parser.add_argument("--genre", default="all", choices=["all", "kanshi", "waka", "senryu", "haiku"])
     parser.add_argument("--include-meaning", action="store_true", help="現代語訳(meaning)も実測対象に含める")
-    parser.add_argument("--out", type=Path, help="AivisSpeech実測結果のJSON出力先")
-    parser.add_argument("--compare-before", type=Path, help="修正前のAivisSpeech実測JSONと比較して変化点を表示")
+    parser.add_argument("--out", type=Path, help="実測結果のJSON出力先")
+    parser.add_argument("--compare-before", type=Path, help="修正前の実測JSONと比較して変化点を表示")
     args = parser.parse_args()
 
     tables = parse_normalizer_tables()
@@ -415,8 +577,9 @@ def main() -> int:
             print(d)
 
     if args.audit_aivis:
-        print(f"\n=== AivisSpeech 実測検証 (genre={args.genre}, meaning={args.include_meaning}) ===")
-        report = run_aivis_audit(sim, args.aivis_url.rstrip("/"), args.genre, args.include_meaning)
+        aivis_ds = args.dataset or "creative"
+        print(f"\n=== AivisSpeech 実測検証 (dataset={aivis_ds}, genre={args.genre}, meaning={args.include_meaning}) ===")
+        report = run_aivis_audit(sim, args.aivis_url.rstrip("/"), args.genre, args.include_meaning, dataset=aivis_ds)
         print(
             f"完了: {report['poem_count']} 首 / ユニーククエリ {report['unique_queries']} 件 / "
             f"自動フラグ {report['flagged_segments']} セグメント"
@@ -427,22 +590,23 @@ def main() -> int:
             print(f"実測レポート保存: {args.out}")
 
         if args.compare_before:
-            before_rep = json.loads(args.compare_before.read_text(encoding="utf-8"))
-            before_map = {it["id"]: it for it in before_rep["items"]}
-            changed_poems = 0
-            changed_segs = 0
-            for it in report["items"]:
-                b_it = before_map.get(it["id"])
-                if not b_it:
-                    continue
-                poem_changed = False
-                for bs, as_ in zip(b_it["segments"], it["segments"]):
-                    if bs["plain_kana"] != as_["plain_kana"]:
-                        changed_segs += 1
-                        poem_changed = True
-                if poem_changed:
-                    changed_poems += 1
-            print(f"修正前比較: 読みが変化した詩 {changed_poems} 首 / セグメント {changed_segs} 件")
+            print_compare_before(args.compare_before, report)
+
+    if args.audit_chibi:
+        chibi_ds = args.dataset or "all"
+        print(f"\n=== chibi-yomi 実測検証 (dataset={chibi_ds}, genre={args.genre}, meaning={args.include_meaning}) ===")
+        report = run_chibi_audit(sim, chibi_ds, args.genre, args.include_meaning)
+        print(
+            f"完了: {report['poem_count']} 首 / ユニーククエリ {report['unique_queries']} 件 / "
+            f"自動フラグ: 本文 {report['flagged_segments']} セグメント, 現代語訳 {report['flagged_meanings']} 首"
+        )
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"実測レポート保存: {args.out}")
+
+        if args.compare_before:
+            print_compare_before(args.compare_before, report)
 
     return exit_code
 
