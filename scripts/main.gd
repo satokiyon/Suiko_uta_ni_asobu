@@ -19,6 +19,9 @@ var _title_calligraphy: TextureRect
 var _title_lbl: Label
 var _title_sub_lbl: Label
 var _title_count_lbl: Label
+var _title_resume_box: VBoxContainer
+var _title_resume_btn: Button
+var _title_resume_summary_lbl: Label
 var _title_btn_grid: GridContainer
 var _title_start_btn: Button
 var _title_creative_btn: Button
@@ -113,6 +116,7 @@ func _ready() -> void:
 	_display_poem(AppState.get_current_poem(), false)
 	_update_header_counters()
 	_sync_dock_labels()
+	_sync_title_resume_ui()
 
 	# Web 版で前回 chibi-tts を選択していた場合は起動時に裏で事前ロードを開始する
 	if AppState.get_effective_tts_engine() == "chibi":
@@ -239,6 +243,32 @@ func _build_title_overlay() -> void:
 	_title_count_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_SUB)
 	_title_vbox.add_child(_title_count_lbl)
 
+	# 前回のフィルタ・モード設定のまま再開するボタン（保存済みセッションがある場合のみ表示）
+	_title_resume_box = VBoxContainer.new()
+	_title_resume_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_title_resume_box.add_theme_constant_override("separation", 6)
+	_title_resume_box.visible = false
+
+	var resume_center := CenterContainer.new()
+	_title_resume_btn = Button.new()
+	_title_resume_btn.text = "前回の設定で続ける"
+	_title_resume_btn.custom_minimum_size = Vector2(404, 54)
+	_title_resume_btn.add_theme_font_size_override("font_size", 20)
+	_title_resume_btn.focus_mode = Control.FOCUS_NONE
+	UITheme.style_accent_button(_title_resume_btn, true)
+	_title_resume_btn.pressed.connect(func() -> void: _enter_recital(""))
+	resume_center.add_child(_title_resume_btn)
+	_title_resume_box.add_child(resume_center)
+
+	_title_resume_summary_lbl = Label.new()
+	_title_resume_summary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_title_resume_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_title_resume_summary_lbl.add_theme_font_size_override("font_size", 13)
+	_title_resume_summary_lbl.add_theme_color_override("font_color", UITheme.COL_GOLD_BRIGHT)
+	_title_resume_box.add_child(_title_resume_summary_lbl)
+
+	_title_vbox.add_child(_title_resume_box)
+
 	var btn_center := CenterContainer.new()
 	_title_btn_grid = GridContainer.new()
 	_title_btn_grid.columns = 2
@@ -267,16 +297,36 @@ func _build_title_overlay() -> void:
 	_title_vbox.add_child(btn_center)
 
 
-func _enter_recital(mode: String) -> void:
+func _sync_title_resume_ui() -> void:
+	if _title_resume_box == null:
+		return
+	var can_resume := AppState.has_saved_session
+	_title_resume_box.visible = can_resume
+	if can_resume and _title_resume_summary_lbl != null:
+		_title_resume_summary_lbl.text = AppState.get_resume_summary_text()
+	var s := UITheme.get_ui_scale(_layout_mode, _last_vp_size)
+	if _title_resume_btn != null:
+		UITheme.style_accent_button(_title_resume_btn, true, _layout_mode, s)
+	if _title_start_btn != null:
+		UITheme.style_accent_button(_title_start_btn, not can_resume, _layout_mode, s)
+	if _title_creative_btn != null:
+		UITheme.style_accent_button(_title_creative_btn, false, _layout_mode, s)
+
+
+func _enter_recital(mode: String = "") -> void:
 	AudioManager.play_sfx("chime")
 	_in_title = false
-	AppState.set_filter("mode", mode)
+	if not mode.is_empty():
+		AppState.set_filter("mode", mode)
 	var tw := create_tween()
 	tw.tween_property(title_overlay, "modulate:a", 0.0, 0.55).set_trans(Tween.TRANS_SINE)
 	tw.tween_callback(func() -> void:
 		title_overlay.visible = false
 		_recital_root.visible = true
-		TTSManager.start_recital(AppState.get_current_poem())
+		if AppState.is_ai_realtime_every_enabled() and AppState.get_current_poem().is_empty():
+			_advance_realtime_every_poem(false)
+		else:
+			TTSManager.start_recital(AppState.get_current_poem())
 		_sync_dock_labels()
 	)
 
@@ -655,6 +705,12 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 		_title_sub_lbl.custom_minimum_size = Vector2(card_w - 64.0 * s, 0)
 		_title_count_lbl.add_theme_font_size_override("font_size", int(round(20.0 * s)))
 		_title_count_lbl.custom_minimum_size = Vector2(card_w - 64.0 * s, 0)
+		if _title_resume_btn != null:
+			_title_resume_btn.custom_minimum_size = Vector2(card_w - 84.0 * s, 86.0 * s)
+			_title_resume_btn.add_theme_font_size_override("font_size", int(round(28.0 * s)))
+		if _title_resume_summary_lbl != null:
+			_title_resume_summary_lbl.add_theme_font_size_override("font_size", int(round(19.0 * s)))
+			_title_resume_summary_lbl.custom_minimum_size = Vector2(card_w - 64.0 * s, 0)
 		_title_btn_grid.columns = 1
 		_title_btn_grid.add_theme_constant_override("v_separation", int(round(14.0 * s)))
 		_title_start_btn.custom_minimum_size = Vector2(card_w - 84.0 * s, 82.0 * s)
@@ -672,6 +728,12 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 		_title_sub_lbl.custom_minimum_size = Vector2(0, 0)
 		_title_count_lbl.add_theme_font_size_override("font_size", int(round(17.0 * s)))
 		_title_count_lbl.custom_minimum_size = Vector2(0, 0)
+		if _title_resume_btn != null:
+			_title_resume_btn.custom_minimum_size = Vector2(508.0 * s, 64.0 * s)
+			_title_resume_btn.add_theme_font_size_override("font_size", int(round(22.0 * s)))
+		if _title_resume_summary_lbl != null:
+			_title_resume_summary_lbl.add_theme_font_size_override("font_size", int(round(15.0 * s)))
+			_title_resume_summary_lbl.custom_minimum_size = Vector2(0, 0)
 		_title_btn_grid.columns = 2
 		_title_btn_grid.add_theme_constant_override("h_separation", int(round(18.0 * s)))
 		_title_start_btn.custom_minimum_size = Vector2(260.0 * s, 62.0 * s)
@@ -689,6 +751,12 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 		_title_sub_lbl.custom_minimum_size = Vector2(0, 0)
 		_title_count_lbl.add_theme_font_size_override("font_size", int(round(14.0 * s)))
 		_title_count_lbl.custom_minimum_size = Vector2(0, 0)
+		if _title_resume_btn != null:
+			_title_resume_btn.custom_minimum_size = Vector2(404.0 * s, 54.0 * s)
+			_title_resume_btn.add_theme_font_size_override("font_size", int(round(20.0 * s)))
+		if _title_resume_summary_lbl != null:
+			_title_resume_summary_lbl.add_theme_font_size_override("font_size", int(round(13.0 * s)))
+			_title_resume_summary_lbl.custom_minimum_size = Vector2(0, 0)
 		_title_btn_grid.columns = 2
 		_title_btn_grid.add_theme_constant_override("h_separation", int(round(14.0 * s)))
 		_title_start_btn.custom_minimum_size = Vector2(210.0 * s, 52.0 * s)
@@ -696,8 +764,7 @@ func _apply_responsive_layout(_force_rebuild: bool = false) -> void:
 		_title_creative_btn.custom_minimum_size = Vector2(180.0 * s, 52.0 * s)
 		_title_creative_btn.add_theme_font_size_override("font_size", int(round(17.0 * s)))
 
-	UITheme.style_accent_button(_title_start_btn, true, m, s)
-	UITheme.style_accent_button(_title_creative_btn, false, m, s)
+	_sync_title_resume_ui()
 
 	# --- 2. Outer Margins & Top Bar ---
 	_top_left_pad.visible = show_host_pad
@@ -1153,6 +1220,7 @@ func _on_settings_changed() -> void:
 			TTSManager.clear_prefetched_realtime_poem(true)
 			_maybe_prefetch_next_realtime_poem()
 	_sync_dock_labels()
+	_sync_title_resume_ui()
 	_display_poem(AppState.get_current_poem(), false)
 
 
@@ -1385,7 +1453,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if _in_title:
 		if event is InputEventKey and event.pressed and (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER):
-			_enter_recital("classic")
+			_enter_recital("" if AppState.has_saved_session else "classic")
 		return
 
 	if _modals.visible:

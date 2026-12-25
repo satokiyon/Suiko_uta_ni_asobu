@@ -114,6 +114,7 @@ const DEFAULT_SETTINGS := {
 	"era": "すべて",
 	"region": "すべて",
 	"author": "すべて",
+	"search_query": "",
 	"vertical_mode": false,
 	"kanshi_vertical_mode": true,
 	"kanshi_display_mode": "original_only", # "original_only", "side_by_side", "replace"
@@ -168,9 +169,14 @@ var _shuffle_cycle_count: int = 0
 var _shuffle_history: Array[int] = []
 var _shuffle_history_cycle_pos: Array[int] = []
 var _shuffle_history_pos: int = -1
+var _shuffle_rng: RandomNumberGenerator
 
 var _unsub_auto_save: Callable
 var _last_non_fullscreen_mode: String = "maximized"
+var has_saved_session: bool = false
+var _storage_hydrated: bool = false
+var _user_mutated_before_hydrate: bool = false
+var _pending_save_timer: Timer
 
 # API キー保護ストレージの状態（UI 表示・非同期完了管理用）
 var api_key_saved_in_secure_store: bool = false
@@ -182,6 +188,13 @@ var _secure_api_key_op_seq: int = 0
 
 
 func _ready() -> void:
+	_ensure_shuffle_rng()
+	_pending_save_timer = Timer.new()
+	_pending_save_timer.one_shot = true
+	_pending_save_timer.wait_time = 0.4
+	_pending_save_timer.timeout.connect(save_now)
+	add_child(_pending_save_timer)
+
 	_load_databases()
 	_rebuild_playlist(false)
 	# デスクトップ・モバイル・単体 Web では起動直後に同期で前回設定を復元する
@@ -194,6 +207,7 @@ func _ready() -> void:
 			var android_chibi: Object = Engine.get_singleton("SuikoChibiTTS")
 			if android_chibi != null and bool(android_chibi.call("isSupported")):
 				settings["tts_engine"] = "chibi"
+		_storage_hydrated = true
 	call_deferred("apply_window_mode", str(settings.get("window_mode", "maximized")), true)
 	_hydrate_from_storage()
 	_start_auto_save()
@@ -201,11 +215,13 @@ func _ready() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
-		save_now()
+		if _storage_hydrated or _user_mutated_before_hydrate:
+			save_now()
 
 
 func _exit_tree() -> void:
-	save_now()
+	if _storage_hydrated or _user_mutated_before_hydrate:
+		save_now()
 	if _unsub_auto_save.is_valid():
 		_unsub_auto_save.call()
 
@@ -247,7 +263,8 @@ func _hydrate_from_storage() -> void:
 		var res: Dictionary = await PillowfortStorage.get_value(SAVE_KEY, null)
 		if not is_inside_tree():
 			return
-		if res.get("ok", false) and (res.get("data") is Dictionary):
+		_storage_hydrated = true
+		if not _user_mutated_before_hydrate and res.get("ok", false) and (res.get("data") is Dictionary):
 			_apply_loaded_payload(res["data"])
 	await _hydrate_secure_api_key()
 
@@ -255,6 +272,7 @@ func _hydrate_from_storage() -> void:
 func _apply_loaded_payload(raw: Dictionary) -> void:
 	var saved_settings: Variant = raw.get("settings")
 	if saved_settings is Dictionary:
+		has_saved_session = true
 		for key in DEFAULT_SETTINGS.keys():
 			if key == "gemini_api_key":
 				# 一般設定ファイル・クラウド同期からは API キーを一切読み込まない
@@ -306,6 +324,8 @@ func _apply_loaded_payload(raw: Dictionary) -> void:
 		settings["ai_realtime_every"] = false
 	else:
 		settings["ai_realtime_every"] = _saved_wants_ai_realtime_every and has_gemini_api_key()
+	search_query = str(settings.get("search_query", "")).strip_edges()
+	settings["search_query"] = search_query
 	_normalize_filter_settings()
 
 	var saved_favs: Variant = raw.get("favorites")
@@ -347,6 +367,7 @@ func _save_local_settings_payload(payload: Dictionary) -> void:
 		_save_web_local_storage_payload(json_str)
 		return
 	var abs_path := ProjectSettings.globalize_path(LOCAL_SETTINGS_PATH)
+	DirAccess.make_dir_recursive_absolute(abs_path.get_base_dir())
 	var tmp_path := abs_path + ".tmp"
 	var f := FileAccess.open(tmp_path, FileAccess.WRITE)
 	if f == null:
@@ -359,7 +380,14 @@ func _save_local_settings_payload(payload: Dictionary) -> void:
 		DirAccess.remove_absolute(abs_path)
 	var err := DirAccess.rename_absolute(tmp_path, abs_path)
 	if err != OK:
-		push_warning("[AppState] ローカル設定ファイルの置換に失敗しました: err=%d" % err)
+		push_warning("[AppState] ローカル設定ファイルの置換に失敗したため直接書き込みへフォールバックします: err=%d" % err)
+		var fallback := FileAccess.open(abs_path, FileAccess.WRITE)
+		if fallback != null:
+			fallback.store_string(json_str)
+			fallback.flush()
+			fallback.close()
+		if FileAccess.file_exists(tmp_path):
+			DirAccess.remove_absolute(tmp_path)
 
 
 func _load_web_local_storage_payload() -> Dictionary:
@@ -840,6 +868,7 @@ func _build_save_payload() -> Dictionary:
 	# 非機密の設定値とお気に入りのみを保存対象にする（APIキーは絶対に一般設定・クラウドへ含めない）
 	var clean_settings: Dictionary = settings.duplicate(true)
 	clean_settings["gemini_api_key"] = ""
+	clean_settings["search_query"] = search_query
 	return {
 		"schemaVersion": 1,
 		"settings": clean_settings,
@@ -848,12 +877,35 @@ func _build_save_payload() -> Dictionary:
 
 
 func _start_auto_save() -> void:
-	_unsub_auto_save = PillowfortStorage.on_auto_save(func(_reason: String) -> Dictionary:
+	_unsub_auto_save = PillowfortStorage.on_auto_save(func(_reason: String) -> Variant:
+		# クラウドからの初回読み込みが完了する前はデフォルト設定で上書きしない
+		if not _storage_hydrated and not _user_mutated_before_hydrate:
+			return null
 		return {SAVE_KEY: _build_save_payload()}
 	, {"intervalMs": 15000})
 
 
+func _schedule_debounced_save() -> void:
+	if not _storage_hydrated:
+		_user_mutated_before_hydrate = true
+	if _pending_save_timer != null:
+		_pending_save_timer.start()
+	else:
+		save_now()
+
+
+func flush_pending_save() -> void:
+	if _pending_save_timer != null and not _pending_save_timer.is_stopped():
+		_pending_save_timer.stop()
+		save_now()
+
+
 func save_now() -> void:
+	if _pending_save_timer != null and not _pending_save_timer.is_stopped():
+		_pending_save_timer.stop()
+	if not _storage_hydrated:
+		_user_mutated_before_hydrate = true
+	has_saved_session = true
 	var payload := _build_save_payload()
 	if _has_pillowfort_bridge():
 		PillowfortStorage.set_value(SAVE_KEY, payload)
@@ -1042,7 +1094,9 @@ func set_search_query(query: String) -> void:
 	if search_query == trimmed:
 		return
 	search_query = trimmed
+	settings["search_query"] = trimmed
 	_rebuild_playlist(true)
+	_schedule_debounced_save()
 
 
 func reset_filters() -> void:
@@ -1056,6 +1110,7 @@ func reset_filters() -> void:
 	settings["region"] = "すべて"
 	settings["author"] = "すべて"
 	search_query = ""
+	settings["search_query"] = ""
 	_rebuild_playlist(true)
 	settings_changed.emit()
 	save_now()
@@ -1398,13 +1453,58 @@ func _clear_shuffle_state() -> void:
 	_shuffle_history_pos = -1
 
 
+func _ensure_shuffle_rng() -> RandomNumberGenerator:
+	if _shuffle_rng == null:
+		_shuffle_rng = RandomNumberGenerator.new()
+		_seed_shuffle_rng(_shuffle_rng)
+	return _shuffle_rng
+
+
+func _seed_shuffle_rng(rng: RandomNumberGenerator) -> void:
+	rng.randomize()
+	var seed_val: int = rng.seed
+	var time_mix: int = int(Time.get_unix_time_from_system() * 1000000.0) ^ (Time.get_ticks_usec() * 2654435761)
+	seed_val ^= time_mix
+
+	var got_crypto := false
+	if OS.has_feature("web"):
+		var raw_val: Variant = JavaScriptBridge.eval(
+			"(function(){try{var a=new Uint32Array(2);window.crypto.getRandomValues(a);return a[0]+','+a[1];}catch(e){return '';}})()",
+			true
+		)
+		var parts := (str(raw_val) if raw_val != null else "").split(",", false)
+		if parts.size() == 2:
+			var hi := int(parts[0]) & 0xFFFFFFFF
+			var lo := int(parts[1]) & 0xFFFFFFFF
+			seed_val ^= (hi << 32) | lo
+			got_crypto = true
+	if not got_crypto:
+		var crypto := Crypto.new()
+		var bytes: PackedByteArray = crypto.generate_random_bytes(8)
+		if bytes.size() == 8:
+			seed_val ^= bytes.decode_u64(0)
+			got_crypto = true
+
+	rng.seed = seed_val
+	# 初期状態の相関を避けるため数回空回しする
+	for _i in range(4):
+		rng.randi()
+
+
 func _build_shuffled_deck(count: int, pin_first_idx: int = -1, avoid_first_idx: int = -1) -> Array[int]:
 	var deck: Array[int] = []
 	deck.resize(count)
 	for i in range(count):
 		deck[i] = i
 	if count > 1:
-		deck.shuffle()
+		var rng := _ensure_shuffle_rng()
+		# 専用の高エントロピーRNGによる厳密なFisher-Yates一様シャッフル
+		for i in range(count - 1, 0, -1):
+			var j := rng.randi_range(0, i)
+			if j != i:
+				var tmp_swap: int = deck[i]
+				deck[i] = deck[j]
+				deck[j] = tmp_swap
 		if pin_first_idx >= 0 and pin_first_idx < count:
 			var found := deck.find(pin_first_idx)
 			if found > 0:
@@ -1412,7 +1512,7 @@ func _build_shuffled_deck(count: int, pin_first_idx: int = -1, avoid_first_idx: 
 				deck[0] = deck[found]
 				deck[found] = tmp
 		elif avoid_first_idx >= 0 and avoid_first_idx < count and deck[0] == avoid_first_idx:
-			var swap_idx := randi_range(1, count - 1)
+			var swap_idx := rng.randi_range(1, count - 1)
 			var tmp: int = deck[0]
 			deck[0] = deck[swap_idx]
 			deck[swap_idx] = tmp
@@ -1567,6 +1667,28 @@ func get_mode_badge_text() -> String:
 	return "【%s・%s】" % [m_lbl, t_lbl]
 
 
+func get_resume_summary_text() -> String:
+	var segments: Array[String] = []
+	segments.append(get_selected_modes_label())
+	var parts := get_active_condition_parts()
+	if parts.is_empty():
+		segments.append("絞り込みなし")
+	else:
+		var shown_parts: Array[String] = []
+		var limit := mini(parts.size(), 3)
+		for i in range(limit):
+			shown_parts.append(str(parts[i]))
+		if parts.size() > limit:
+			shown_parts.append("ほか%d件" % (parts.size() - limit))
+		var joiner := " / " if not is_or_logic() else " または "
+		segments.append(joiner.join(shown_parts))
+	if is_or_logic():
+		segments.append("OR")
+	if is_shuffle_enabled():
+		segments.append("シャッフル")
+	return "前回: " + " ｜ ".join(segments)
+
+
 func peek_next_poem() -> Dictionary:
 	if is_ai_realtime_every_enabled():
 		if has_next_realtime_history():
@@ -1679,10 +1801,9 @@ func select_random_poem() -> Dictionary:
 	if is_shuffle_enabled():
 		return next_poem()
 	if filtered_poems.size() > 1:
-		var nxt := randi() % filtered_poems.size()
-		if nxt == current_index:
-			nxt = (nxt + 1) % filtered_poems.size()
-		current_index = nxt
+		var rng := _ensure_shuffle_rng()
+		var pick := rng.randi_range(0, filtered_poems.size() - 2)
+		current_index = pick if pick < current_index else pick + 1
 	var poem := get_current_poem()
 	current_poem_changed.emit(poem)
 	return poem

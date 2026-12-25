@@ -297,6 +297,7 @@ func _on_backdrop_input(event: InputEvent) -> void:
 
 
 func close_all() -> void:
+	AppState.flush_pending_save()
 	if _gemini_key_dirty and _gemini_key_edit != null:
 		_commit_gemini_api_key(false)
 	var should_restart_tts := _tts_settings_dirty
